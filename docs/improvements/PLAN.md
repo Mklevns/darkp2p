@@ -1,0 +1,434 @@
+# Improvement plan
+
+This plan applies the findings of the December 2026 review of the server, the web client, operations and the site's pages. Each phase is a separate change set that ends with a gate. `docs/remediation/RULES.md` applies here too, read with these differences:
+
+* Progress goes to `docs/improvements/PROGRESS.md`.
+* "Step" there means "phase" here.
+* A phase stops for a decision when its **Decisions** list has an open item. The default given there is what gets built if the answer is "go ahead".
+
+A desktop client for Windows and Linux is planned as a separate track, [Track D](#track-d-desktop-client-windows-and-linux), with phases D0–D6.
+
+The gate of every phase includes `npm run check`, `npm test` and `npm run check:compose`. A phase that touches `android/` adds `./gradlew check` in `android/`. Wire-format or token-format changes are marked **MIGRATE**.
+
+---
+
+## Phase 0: Bound the server's memory on the signaling path
+
+The review found that one client can make the server run out of memory. Every room on the server is lost when it does. That makes this phase the first one.
+
+* **0.A Queue cap on every JSON message the server sends.**
+  * `sendJson` sends without looking at the receiver's queue. A receiver that keeps sending but never reads stays "alive" (any inbound message sets `isAlive`), so the queue grows without bound.
+  * Fix: before sending, check the receiver's `bufferedAmount`. Above `SIGNAL_QUEUE_CAP` (2 MB) the server drops the message and terminates the receiver.
+  * The cap sits well above the binary relay's own pause threshold (512 KB queued), so a slow but working receiver never reaches it.
+  * Each such close counts towards the `stalls` stats counter.
+* **0.B Size and count caps on forwarded signaling.**
+  * An offer or answer `sdp` over 32 KB closes the sender with `1008 sdp-too-large`.
+  * More than 20 offers and answers from one socket in one pairing close it with `1008 too-many-sdp`. The count resets with each new pairing, like the candidate count.
+  * A candidate whose fields together exceed 2 KB closes the sender with `1008 candidate-too-large`.
+  * Real clients send one offer or answer of a few KB per pairing (`public/index.html`, the Android `RoomMachine`) and candidates of a few hundred bytes.
+* **0.C Join deadline.**
+  * A socket that has not sent any `join` message within `JOIN_TIMEOUT_MS` (default 15 s, env-tunable) is closed with `1008 join-timeout`.
+  * Any `join` counts, including one refused as `full` or `invalid-room`. The page keeps its socket open after `full`, and closing it would start a reconnect loop.
+  * The page waits at most 5 s before joining (`CLAIM_JOIN_WAIT_MS`). Android joins on open.
+* **Tests** (`test/signaling-limits.test.mjs`):
+  * a receiver that stops reading while its peer streams offers is terminated, and server memory stays bounded;
+  * the SDP size cap, the SDP count cap and its reset on a new peer;
+  * the candidate size cap;
+  * the join timeout, and that a `full` reply does not trigger it.
+* **Docs:** a README config row for `JOIN_TIMEOUT_MS`, a "Signaling limits" table, and the `stalls` description. `.env.example` lists only deployment settings, like the other tuning knobs (`HEARTBEAT_MS`), so it is unchanged.
+* **Gate:** the standard gate. Each new test must fail against the server as it was before this phase.
+
+## Phase 1: Link and file-name safety (web)
+
+* **1.A Keep the key out of browser history.**
+  * `location.hash = shareFragment` adds a history entry that holds the key, and a joiner's history keeps the full link too. Both can sync to other devices.
+  * Fix: after reading the fragment, remove it from the address bar with `history.replaceState`. Keep it in `sessionStorage` so a reload rejoins the same room. Show the link only in the share field.
+* **1.B Clean hostile file names.**
+  * Port the Android `FileNames` rules to the page: path separators, control and bidi characters (U+202A–U+202E, U+2066–U+2069), leading dots and length.
+  * Show the extension separately in the offer prompt.
+  * Use the same rules for the saved file name.
+* **1.C Clipboard and sharing.**
+  * After copying, show a **Clear clipboard** button. (Android clears after a minute. A page cannot check what is on the clipboard without a permission prompt, so a timer could wipe something copied since.)
+  * On devices that support it, add a Share button using `navigator.share()`.
+* **Decisions:**
+  * 1.A: removing the fragment means the address bar no longer shows a shareable link. *Default:* remove it; the share field and the copy button remain.
+* **Gate:** the standard gate, plus the existing Chromium interop run, with a new test for each item.
+
+## Phase 2: Safety number (web and Android)
+
+* **2.A Derive and show a short code after `hello-ack`.**
+  * Derive `HKDF-SHA256(room key, salt = initNonce ‖ respNonce ‖ initSasNonce ‖ respSasNonce, info = "darkp2p/v3/sas:" + room ID)` and show it as digits for the two people to compare out of band.
+  * This defeats a party that alters the link in transit and sits between two rooms. Each half of the attack derives a different code.
+  * **As built:** the session nonces alone would let that party pick its own nonce until both halves match (a million tries is cheap). So each hello commits to a separate SAS nonce (`sasCommit`) and the hello-ack reveals it (`sasNonce`), as in ZRTP. These are optional fields under `"caps":["sas"]`: a peer without the extension ignores them, so the v3 wire format is unchanged for it.
+* **2.B Vectors and Android.**
+  * Add SAS vectors to `test/vectors/v3.json`.
+  * Implement the derivation in `:protocol` and show the code in the Android room screen.
+* **2.C Docs.** Update the security page and the README wire-format section.
+* **Decisions:**
+  * Code format. *Default:* 6 digits in two groups of 3, which needs no word list and works in any language.
+* **Gate:** the standard gate and `./gradlew check`, with the web and Android vectors matching.
+
+## Phase 3: Web reliability and accessibility
+
+* **3.A Drops outside the drop zone.** Add window-level `dragover`/`drop` handlers, so a file dropped beside the box no longer opens in the tab and ends the session.
+* **3.B Leaving mid-transfer.** Show a `beforeunload` warning while a transfer is running.
+* **3.C Pasted links.** Add a `hashchange` handler, so a newly pasted link in an open tab joins the new room. Phase 1.A changes how the fragment is read, so this builds on it.
+* **3.D OPFS downloads and disk space.**
+  * Remove the OPFS temp file on the next page load (the existing stale-file sweep) instead of after a fixed 60 s, which can cut off a large download.
+  * Check `navigator.storage.estimate()` before accepting, and decline with `size` when the file cannot fit.
+* **3.E Feedback on settings and tokens.**
+  * Changing "Hide my IP" mid-room says what happens, or rejoins, as Android does. Without a Pro token, Hide my IP uses the WebSocket relay instead of refusing to connect, also as Android does.
+  * Saving a Pro token behaves the same whether or not storage works.
+* **3.F Accessibility.**
+  * The drop zone becomes a focusable button (keyboard opens the file picker).
+  * Add visible `:focus-visible` styles.
+  * The log gets `role="log"` and `aria-live`, and incoming offers are announced and take focus.
+  * The Pro dialog moves and traps focus, and its close button gets a label.
+  * Label `shareUrl`, `proToken` and both progress bars.
+* **Gate:** the standard gate and the Chromium interop run. Add a keyboard-only send in the browser test.
+
+## Phase 4: Web transfer features
+
+* **4.A Several files at once.**
+  * Add `multiple` to the file input and accept a multi-file drop.
+  * Files are sent one after another from a queue, with no protocol change.
+* **4.B Speed, ETA and byte counts** for both directions.
+* **4.C Faster sending.** Read about 1 MB blocks and encrypt a few frames ahead of the send. The frames on the wire stay the same.
+* **4.D QR code for the share link.**
+  * The page stays dependency-free, so this needs a small inline encoder (byte mode, error correction M).
+  * Test it against the Android decoder through the shared test vectors.
+* **4.E Background alerts.**
+  * An offer that arrives in a background tab changes the title and, if the user allowed it, shows a Notification.
+  * A Wake Lock is held while a transfer runs.
+* **4.F Chat with Android.**
+  * Offer `"caps":["chat"]` in the hello and implement the chat stream of TECHNICAL_DESIGN §1.10.
+  * Show the chat box only when both sides offer it.
+  * *As built:* the page's hello offers `["chat","sas"]`, so chat also works page ↔ page. §1.10 now describes it as an extension of both clients.
+* **4.G Installable page.** Add a web app manifest and icons.
+* **Decisions:**
+  * 4.G service worker. *Default:* none. A cached page would make a malicious update stick, and it gives no trust anchor.
+  * 4.D: a handwritten QR encoder (about 400 lines, tested) versus a vendored, hash-pinned library. *Default:* handwritten, because of rule 5.
+  * *Decided (user, 2026-12-04):* both defaults. No service worker, and a handwritten encoder (about 250 lines). ZXing decodes the encoder's output in `:protocol`'s `QrVectorsTest`, which uses ZXing as a test-only dependency.
+* **Gate:** the standard gate, the Chromium interop run, and `./gradlew check`.
+
+## Phase 5: Server hardening, second pass
+
+* **5.A Webhook.**
+  * Add a per-client rate limit on `/webhook/nowpayments`.
+  * Make `sortKeysDeep` iterative or depth-limited, so deeply nested JSON gets a 400 instead of a stack overflow.
+* **5.B Relay fairness.**
+  * Limit relay rooms per client bucket.
+  * Charge the free relay cap per client bucket over a rolling window, so a fresh room ID no longer resets it.
+* **5.C Onion checkout.** Use the onion origin for `success_url`/`cancel_url` on onion requests, so Tor buyers come back to the origin that holds their pending claim.
+* **5.D Headers.**
+  * Extend `Permissions-Policy`: `payment`, `usb`, `serial`, `bluetooth`, `display-capture`, `browsing-topics`, `interest-cohort`.
+* **5.E Graceful drain.**
+  * Add `stop_grace_period` in compose.
+  * On SIGTERM, tell clients to reconnect with jitter, instead of closing everyone at once.
+* **5.F Internal metrics.**
+  * Serve the existing aggregate counters on an internal-only `/metrics`.
+  * Make `/health` report saturation (connections, relay slots).
+* **Decisions:**
+  * 5.G Pro tokens: a key-ID prefix, a revocation list, and possibly a limit on concurrent rooms per token (**MIGRATE**: token format). *Default:* add a `v2.` key-ID prefix and keep accepting old tokens until they expire.
+  * 5.H IPv6 aggregate limit per /48. Mobile carriers can put many subscribers in one /48. *Default:* not built.
+  * 5.I Per-circuit limits on the onion listener (tor `HiddenServiceExportCircuitID haproxy`, plus PROXY-protocol parsing). *Default:* build it, so one Tor client cannot lock the onion mirror out.
+  * 5.J HSTS `preload`. This is a long-term commitment to HTTPS on every subdomain. *Default:* not added.
+* **Gate:** the standard gate.
+
+## Phase 6: CI, supply chain and operations
+
+* **6.A Dependabot** for npm, GitHub Actions, Docker (the Dockerfiles and compose images) and Gradle.
+* **6.B CI hardening.**
+  * Pin actions by commit SHA.
+  * Add a top-level `permissions: contents: read`.
+  * Add CodeQL (JavaScript and Kotlin) and `npm audit --omit=dev`.
+  * Scan the built image with Trivy.
+  * Replace `sleep 2` in the smoke test with a wait on `/health`.
+* **6.C Browser end-to-end job in the Node workflow.** Run `test/interop/chromium.mjs` with Playwright (CI-only; not a project dependency).
+* **6.D Tor key backup.** A `scripts/backup-onion-keys.sh` and a README section on exporting and restoring the `hs_ed25519_*` keys.
+* **6.E Releases.**
+  * Version tags, and a release workflow that publishes the image to GHCR with its digest.
+  * Record the CSP hash of the main script in the release notes. Phase 8.A builds on this.
+* **Gate:** the standard gate and the workflow passing on a pull request.
+
+## Phase 7: Site pages
+
+* **7.A Comparison page.** Fill in the Wormhole and ToffeeShare cells from primary sources, or remove those columns. No "Not verified" cell stays published.
+* **7.B Android app link** on the home page and on `/how-it-works`, once Android Phase 6 (signed builds, F-Droid, `assetlinks.json`) ships.
+* **Gate:** the standard gate (`test/static.test.mjs`).
+
+## Phase 8: Larger projects
+
+Each item needs its own design note before work starts.
+
+* **8.A Verifying the served page.**
+  * Publish the main script's CSP hash for each release (6.E).
+  * Add a verify CLI (`scripts/verify-page.mjs`) that fetches the page over clearnet and onion, then compares the hashes.
+  * Optionally, a browser extension.
+* **8.B Resume an interrupted transfer.**
+  * A file fingerprint and an offset in `meta`, and keeping the partial OPFS file (**MIGRATE**: wire format).
+  * Android needs the same.
+* **8.C Split the page script** into modules that are inlined at build time. The CSP hash approach keeps working. The transfer glue moves behind a controller that can be tested without a browser.
+* **8.D Translations** of the page and the content pages.
+* **8.E Horizontal scaling.**
+  * Route each room to one node.
+  * Move rate limits and payment budgets to shared state.
+  * Only needed if one node stops being enough. *Default:* not planned.
+
+---
+
+# Track D: Desktop client (Windows and Linux)
+
+A native client that joins the same rooms as the page and the Android app. It is a separate track: its phases are numbered D0–D6 and can run alongside Phases 3–8. It builds on Phase 2 (the safety number is part of what it must interoperate with) and shares Phase 6's CI and release work.
+
+## D.1 Invariants (`darkp2p/v3`)
+
+These hold in every D phase. A change that breaks one is out of scope for this track.
+
+* **No backend or wire changes.** The desktop talks to the existing `server.js`, coturn and WebSocket relay, and to browsers (Chrome, Firefox, Tor Browser) and Android, exactly as they talk to each other:
+  * the v3 frame format, hello/hello-ack handshake and control messages of the README;
+  * the optional `caps` extensions only as the other clients use them: `sas` with every peer (Phase 2), `chat` only with a peer that offers it;
+  * the `Origin` header of the room's server on the WebSocket upgrade and on `/api/*` calls, as Android does (`ALLOWED_ORIGINS` needs no new entry).
+* **Link.** `#<roomId>:<base64urlKey>`:
+  * `roomId` is 16 random bytes in lowercase hex; a joined link may carry 16–64 hex characters;
+  * the key is 32 bytes, Base64URL without padding;
+  * the fragment never leaves the machine. Nothing the desktop sends to any server contains it, including update checks, `/api/*` calls and the deep-link handler.
+* **Keys.**
+  * Hello key: `HKDF-SHA256(ikm = roomKey, salt = transferId, info = "darkp2p/v3/hello")`.
+  * Transfer key: `HKDF-SHA256(ikm = roomKey, salt = transferId ‖ initNonce ‖ respNonce, info = "darkp2p/v3/transfer")`, held in an LRU of `TRANSFER_KEY_CACHE_MAX` entries.
+  * Safety number: as in Phase 2.
+* **Privacy modes.**
+  * *Direct* (default): STUN, then the WebSocket relay as fallback.
+  * *Hide my IP*: with a Pro token, ICE policy `relay` (TURN only). Without one, the encrypted WebSocket relay (50 MB per room, 500 MB with Pro) instead of refusing.
+  * *Tor*: all HTTP and WebSocket traffic through SOCKS5h with remote DNS, to an external Tor (`127.0.0.1:9050` or `9150`) or an embedded Arti (decision D-1). No WebRTC stack is created at all, so no UDP socket or ICE gathering can happen; the room uses the WebSocket relay.
+* **Resilience.**
+  * The reconnect backoff resets only after the connection has been stable for a sustained window (the `reconnectDelay` vectors), because onion clients share 120 connections per minute.
+  * Every binary frame is charged to the relay budget, and control frames keep their reserve (`RelayBudget`, `RELAY_MIN_REMAINING`).
+  * A spent budget is the terminal `RelayExhausted` state, never a reconnect loop.
+  * A full relay shows *relay busy* with a retry.
+  * Sending is enabled only after a verified handshake. Sticky failures (`KeyMismatch`, `PeerOutdated`, `SafetyCheckFailed`) are never overwritten until the next pairing.
+* **Pro tokens and claims.**
+  * `darkp2p_token` and pending claims (`orderId`, `invoiceId`, `paymentId`, timestamp) live in the OS keychain: Windows Credential Manager, or the Secret Service (libsecret) on Linux. There is no plaintext fallback: without a keychain, the token is asked for each session.
+  * `/api/checkout` opens the invoice in the default browser.
+  * `/api/claim` is polled in the background at most every 5 minutes, for at most 48 hours, and handles `partially_paid`.
+
+## D.2 Architecture and stack
+
+**Stack: Tauri v2 and Rust.**
+* Installers stay at roughly 5–15 MB on Windows and for `.deb`/`.rpm`, because Tauri uses the system webview (WebView2 on Windows, WebKitGTK 4.1 on Linux).
+* The webview draws the UI only. Crypto, WebRTC and file I/O run in Rust, so the client never depends on the webview's own WebRTC, which WebKitGTK builds often lack.
+* Electron would let the page's script be reused as is. It was not chosen because it ships a whole Chromium (100 MB or more) and a Node runtime next to the UI.
+* **Caveat:** an AppImage bundles WebKitGTK and comes out at about 70–90 MB. The 5–15 MB target applies to the other formats.
+
+**Cargo workspace `desktop/`**, in this repository so it reads `test/vectors/` directly:
+
+| Crate | Role | Main libraries |
+|---|---|---|
+| `protocol` | Pure core, no I/O and no async runtime. Contains the frame codec, control messages, link parsing, the transfer-key LRU, the safety number, `RelayBudget`, backoff, the candidate policy and the room state machine. The state machine is a port of Android's `RoomMachine`: inputs in, effects out, with time and randomness injected. | `aes-gcm`, `hkdf`, `sha2`, `serde_json` (`preserve_order`, so JSON field order matches the page byte for byte), `zeroize` |
+| `transport` | Signaling WebSocket with `Origin`, WebRTC DataChannel, the WebSocket relay, the SOCKS5h dialer, and the ICE candidate filter. Executes `protocol` effects. | `tokio`, `tokio-tungstenite` (rustls), `webrtc` (webrtc-rs, decision D-6), `tokio-socks`, optionally `arti-client` |
+| `storage` | Streams to a `.part` file next to the destination with fsync and atomic rename. Also computes an incremental SHA-256, checks free space before accepting, ports `FileNames`, and does safe tar writing and extraction. | `tempfile`, `fs4`, `tar` |
+| `os-integration` | Tray, notifications, sleep inhibition, the deep-link and single-instance hand-off, file-manager entries, and the keychain. | `tauri-plugin-{notification,deep-link,single-instance}`, `windows` (`SetThreadExecutionState`), `zbus` (logind `Inhibit`, with `systemd-inhibit` as fallback), `keyring` |
+| `app` (`ui/`) | Tauri shell. The UI is local HTML/TS with no framework, a strict CSP and no remote content. IPC is limited to an allowlist of commands. | `tauri` v2 |
+| `cli` | `darkp2p send <path…>`, `darkp2p receive <link> [--dir]`, `darkp2p --version`. Uses `protocol`, `transport` and `storage` without Tauri. If the GUI is running, it hands the request over through single-instance. | `clap` |
+
+The `protocol` crate's purity is checked the way `:protocol`'s is on Android: a `cargo tree` gate refuses `tokio`, `std::net`, `std::fs` or any I/O crate in it.
+
+## D.3 Direct download and release architecture
+
+**URL layout** (all on `darkp2p.com`; the onion mirror has the same paths):
+
+```
+/download                                   download page (OS detection, links, verification help)
+/downloads/latest.json                      updater manifest (signed per artifact, static URL: no version or OS in the request)
+/downloads/keys/minisign.pub                release key (fingerprint also printed on /download and in README)
+/downloads/keys/darkp2p-release.asc         OpenPGP key, for people and distros that verify with GPG
+/downloads/v1.2.3/darkp2p_1.2.3_x64-setup.exe        NSIS
+/downloads/v1.2.3/darkp2p_1.2.3_x64_en-US.msi        WiX
+/downloads/v1.2.3/darkp2p_1.2.3_amd64.AppImage
+/downloads/v1.2.3/darkp2p_1.2.3_amd64.deb
+/downloads/v1.2.3/darkp2p-1.2.3-1.x86_64.rpm         optional
+/downloads/v1.2.3/SHA256SUMS.txt (+ .minisig, + .asc)
+/downloads/v1.2.3/*.sig                      Tauri updater signatures
+```
+
+The `PKGBUILD` is published to the AUR and points to the `.deb` or the source tarball with its SHA-256.
+
+**Hosting on the Droplet:**
+* Caddy serves `/downloads/*` with `file_server` from a read-only bind mount (`/srv/darkp2p-downloads`). The `darkp2p` image does not grow, and Node never streams installers.
+* Caddy uses `sendfile`, so 50 parallel downloads add little memory. The Droplet's monthly transfer (about 1 TB) is about 100 000 Windows or `.deb` downloads.
+* Only the latest two versions stay on disk (about 250 MB including the AppImages).
+* At scale, `DOWNLOADS_UPSTREAM` switches `/downloads/v*` to a 302 redirect to GitHub Releases. Then `latest.json`, `SHA256SUMS*` and the keys are still served from `darkp2p.com`, so the trust anchor does not move with the bytes.
+* **Onion mirror:**
+  * Today `torrc` forwards to `darkp2p:3001`.
+  * Add an internal-only Caddy listener (`:8081`, not published) that serves `/downloads/*` and reverse-proxies everything else to `darkp2p:3001`. Then point `HiddenServicePort 80` at `caddy:8081`.
+  * Node still sees onion traffic only on its onion listener, so its onion limits keep working.
+  * This changes the deployment, not the protocol, and `npm run check:compose` covers it.
+
+**Signing and checksums:**
+* `SHA256SUMS.txt` lists every artifact. It is signed with minisign (Ed25519), and optionally with OpenPGP.
+* The Tauri updater verifies its own minisign signature for each artifact against a public key compiled into the app.
+* The release key and the updater key are separate. Key custody is part of decision D-3.
+* Windows Authenticode is decision D-2. Without it, the download page explains the SmartScreen prompt.
+* Builds are reproducible as far as each format allows: pinned `rust-toolchain.toml`, `cargo build --locked`, `SOURCE_DATE_EPOCH`, and fixed artifact names. The `.deb` and the AppImage aim for bit-for-bit reproducibility. NSIS and MSI are documented as "same inputs, same hashes on the same runner image".
+
+**Update-check privacy:**
+* The check is a GET of the static `latest.json`, with no version, OS, ID or cookie in the request. Caddy keeps no access log.
+* In Tor mode it goes over Tor to the onion mirror. It never goes over clearnet while Tor mode is on.
+* Whether it runs without being asked is decision D-3. A downgrade, or a manifest whose signature fails, is refused and reported.
+
+## D.4 Phases
+
+### Phase D0: Scaffolding and shared vectors
+* **Goal:** a workspace that builds empty crates on both OSes in CI, and vectors the desktop can consume.
+* **Deliverables:**
+  * `desktop/` workspace with the six crates, `rust-toolchain.toml`, and `deny.toml` (licences, advisories, no duplicate crypto crates).
+  * A CI job `desktop` (Ubuntu and Windows) running fmt, clippy, test and `cargo deny`.
+  * The purity gate on `protocol`.
+  * `test/vectors/README` documenting each group's fields for a third implementation.
+* **Files:** `desktop/Cargo.toml`, `desktop/*/Cargo.toml`, `.github/workflows/desktop.yml`, `test/vectors/README.md`.
+* **Edge cases:** none on the wire yet. The licence check must allow webrtc-rs and Arti (MIT/Apache).
+* **Gate:** CI green on both OSes; the purity gate fails when a `tokio` dependency is added to `protocol` on purpose.
+
+### Phase D1: `protocol` crate at parity
+* **Goal:** a pure core that reproduces the page byte for byte.
+* **Deliverables:**
+  * Frame codec, control messages (field order as the page), link parsing (`parseRoomFragment` rules), `FileNames`, and the transfer-key LRU.
+  * `Sas`, `RelayBudget`, `Backoff` and `CandidatePolicy`.
+  * The room state machine, ported from `RoomMachine.kt` with its handshake, sticky failures, relay states, transfer window and chat.
+* **Files:** `desktop/protocol/src/{frame,ctrl,link,names,keys,sas,budget,backoff,candidates,room}.rs`, `desktop/protocol/tests/vectors.rs`.
+* **Edge cases:**
+  * JSON quirks the page tolerates (`v:3.0`, arrays as control messages, `caps` that is not a list);
+  * `seq` at `0xFFFFFFFF`;
+  * a hello-ack from a superseded session;
+  * the safety-number reveal-once rule;
+  * relay charging of every binary frame with control headroom;
+  * zeroizing keys on drop.
+* **Gate:**
+  * `cargo test -p protocol` passes every group of `test/vectors/v3.json` (`links`, `hkdf`, `aad`, `frames`, `framesBad`, `meta`, `rxTraces`, `txTraces`, `relayBudget`, `reconnectDelay`, `candidates`, `transferKeyCache`, `sas`) and `android-v3.json`.
+  * A drift test fails if either file changes without the crate being re-run.
+  * The machine tests are ported from `RoomMachineTest`, `ChatTest` and `SasTest`.
+
+### Phase D2: Transport and live interop
+* **Goal:** the CLI joins real rooms with the page and with Android in every privacy mode.
+* **Deliverables:**
+  * Signaling over WebSocket with `Origin`, and join on open within the server's 15 s join deadline.
+  * The WebRTC DataChannel (16 000-byte chunks, the `bufferedAmount` threshold, credit window), the WebSocket relay, and TURN-only mode for Pro.
+  * Tor mode through SOCKS5h with no WebRTC object.
+  * A strict ICE filter: in relay mode no host or srflx candidate is ever signalled, and remote candidates follow `CandidatePolicy`.
+  * A clean rejoin when Hide my IP or Tor changes mid-room (as `setPolicy` on Android).
+  * `darkp2p send` and `darkp2p receive`, headless.
+* **Files:** `desktop/transport/src/{signaling,webrtc,relay,socks,ice_filter,runner}.rs`, `desktop/cli/src/main.rs`, `test/interop/desktop.mjs`.
+* **Edge cases:**
+  * The server's signaling caps (SDP ≤ 32 KB, ≤ 20 SDP per pairing, candidate ≤ 2 KB).
+  * `full`, `invalid-room` and `relay-busy` replies.
+  * The relay budget running out mid-file.
+  * A peer leaving during the handshake.
+  * Onion origins only in Tor mode.
+  * DNS: in Tor mode no local resolver call is made.
+* **Gate:**
+  * `node --test test/interop/desktop.mjs` starts the real `server.js` and headless Chromium (`test/interop/chromium.mjs`), and moves files both ways with matching hashes and matching safety numbers. It runs over direct WebRTC, forced WebSocket relay, and Tor mode (through a local SOCKS5 test double that records every request).
+  * The test asserts that no request carries the fragment and that Tor mode opened no UDP socket.
+  * A CLI ↔ Android-protocol run reuses `:transport`'s interop harness.
+
+### Phase D3: Storage and transfer features
+* **Goal:** large and many files, with no size cap beyond the disk.
+* **Deliverables:**
+  * Receiving streams to `.part` with a bounded write queue, then fsync and rename. Free space is checked before accepting, and the client declines with `size` when the file cannot fit.
+  * The SHA-256 of each sent and received file is computed while streaming and shown in the UI and CLI for comparison. Frames are already authenticated by AES-GCM, so this is for people, not the protocol.
+  * Several files go one after another from a queue, as web 4.A.
+  * Folders go as one tar built on the fly, with its size known in advance, so a browser receiver gets `<folder>.tar`. A desktop receiver can extract safely: no absolute paths, `..`, links or devices, and a size and entry-count cap (decision D-5).
+* **Files:** `desktop/storage/src/{sink,source,hash,space,tar,names}.rs`.
+* **Edge cases:**
+  * hostile names and tar entries (path traversal, reserved Windows names `CON` and `NUL`, trailing dots, bidi characters);
+  * a full disk mid-file (abort with `disk`);
+  * an existing destination (never overwritten: ` (1)` suffix);
+  * long paths on Windows (`\\?\`);
+  * files that change while being sent (size re-checked at `done`).
+* **Gate:**
+  * A 4 GB transfer to and from Chromium with resident memory under 150 MB and a matching SHA-256.
+  * A 10 000-file folder.
+  * Hostile-name and tar-traversal unit tests.
+  * A simulated full disk.
+
+### Phase D4: Desktop app and OS integration
+* **Goal:** the everyday app on both OSes.
+* **Deliverables:**
+  * UI: room, share link (copy, Clear clipboard, QR from Phase 4.D's encoder), safety number, transfer list with speed and ETA, chat when available, and the privacy switches with the same wording as the page.
+  * Tray with background transfers and native notifications.
+  * Sleep inhibited while a transfer runs.
+  * `darkp2p://` handler that accepts `darkp2p://<origin-host>#<room>:<key>` and pasted `https://` links. It asks before joining, so a web page cannot silently put the app in a room.
+  * "Send with darkp2p":
+    * Windows: a classic context verb under `HKCU\Software\Classes\*\shell` and a Send To shortcut. The Windows 11 modern menu needs a packaged extension and is left out.
+    * Linux: a Nautilus script and a Dolphin service menu. The `.deb`/`.rpm` install them system-wide.
+  * Keychain storage of the token and claims, the checkout hand-off, and the claim poller.
+* **Files:** `desktop/app/src/{main,commands,state}.rs`, `desktop/app/ui/*`, `desktop/os-integration/src/{tray,notify,inhibit,deeplink,keychain,shell}.rs`, `desktop/app/tauri.conf.json`, `desktop/app/capabilities/*.json`.
+* **Edge cases:**
+  * Single instance: a second launch, the CLI or a deep link hands over to the running app.
+  * A Linux session without a Secret Service: no plaintext storage, and the user is told.
+  * Wayland tray support varies, so the app falls back to a window.
+  * WebView2 missing on Windows 10: the NSIS bootstrapper downloads it from Microsoft. The download page says so, and it is not done in Tor mode.
+  * The claim poller survives restarts and stops at 48 h.
+  * Notifications never contain file names unless the user allows it, because notification text can sync to other devices.
+* **Gate:**
+  * Unit tests for the poller schedule (5 min, 48 h, `partially_paid`), the deep-link parser (the fragment is never forwarded) and the keychain wrapper (against a mock).
+  * A Tauri IPC allowlist test.
+  * A written manual QA checklist run on Windows 11, Windows 10, Ubuntu 24.04 (GNOME, Wayland) and Fedora or KDE (X11), recorded in PROGRESS.
+
+### Phase D5: Packaging and release pipeline
+* **Goal:** signed, checksummed artifacts from a tag, with no hand steps.
+* **Deliverables:**
+  * A GitHub Actions matrix on `windows-latest` and `ubuntu-22.04` (for the glibc baseline), building NSIS and MSI, AppImage, `.deb` and `.rpm`, plus a `PKGBUILD` template.
+  * Fixed artifact names, `SHA256SUMS.txt`, minisign and optional GPG signatures, and the updater `.sig` files and `latest.json`.
+  * A release draft with the CSP hash of the web page (Phase 6.E) and the SHA-256 of every artifact.
+  * `scripts/publish-desktop.sh`: verifies the signatures against the pinned public keys, uploads to the Droplet with rsync over SSH into a new version directory, then switches `latest.json` last, atomically.
+* **Files:** `.github/workflows/desktop-release.yml`, `desktop/app/tauri.conf.json` (bundle section), `desktop/packaging/{nautilus,dolphin,aur}/*`, `scripts/publish-desktop.sh`.
+* **Edge cases:**
+  * CI never holds the release key unless decision D-3 says so.
+  * A failed or partial upload never becomes the `latest.json` target.
+  * The version must increase.
+  * AppImage needs FUSE or `--appimage-extract-and-run`.
+* **Gate:**
+  * Install smoke tests in CI: Windows silent install (`/S`, `msiexec /qn`) then `darkp2p --version`; `.deb` in a clean Ubuntu container and `.rpm` in Fedora; the AppImage run with `--appimage-extract-and-run --version`.
+  * A verification step that recomputes and checks every checksum and signature.
+  * A reproducibility check: two builds of the `.deb` compared.
+
+### Phase D6: Distribution on darkp2p.com, updates, and the onion mirror
+* **Goal:** people can download, verify and update from the site, over clearnet and onion.
+* **Deliverables:**
+  * The Caddy `/downloads/*` route with its bind mount, and the internal `:8081` onion listener with the `torrc` change.
+  * `public/download.html`:
+    * OS detection from `navigator.userAgentData` or the user agent, with every link listed anyway;
+    * SHA-256 instructions (PowerShell `Get-FileHash`, `sha256sum -c`) and `minisign -V`;
+    * the key fingerprint;
+    * SmartScreen notes and `chmod +x` for the AppImage;
+    * no third-party resources, and a CSP like the other pages.
+  * The page goes in `SITE_PAGES` and the sitemap.
+  * The in-app updater as decided in D-3.
+  * The `DOWNLOADS_UPSTREAM` redirect option.
+* **Files:** `Caddyfile`, `docker-compose.yml` (mount and onion listener), `tor/torrc`, `public/download.html`, `server.js` (`SITE_PAGES` only), `README.md` (deployment and verification), `test/static.test.mjs`.
+* **Edge cases:**
+  * The trust anchor stays on darkp2p.com when binaries are redirected.
+  * Range requests and resumed downloads.
+  * Caddy memory under parallel downloads.
+  * Onion users get onion links only.
+  * The download page must not leak the visitor's OS choice anywhere: detection is local.
+* **Gate:**
+  * The standard gate, plus `caddy validate`.
+  * A compose smoke test: `curl` of `/downloads/latest.json` and an artifact through Caddy and through the internal onion listener, then signature verification of the fetched `SHA256SUMS.txt`.
+  * An updater end-to-end test against a local copy of the layout: it updates n−1 to n, and refuses a bad signature, a downgrade and a truncated file.
+  * Caddy's memory measured during 50 parallel 15 MB downloads and recorded in PROGRESS.
+
+## D.5 Product and release decisions
+
+**Decided (user, 2026-12-04):** all six defaults below were accepted. They are what Track D builds; reopening one needs a new decision recorded here.
+
+* **D-1 Tor: embedded Arti or an external proxy in v1.** *Default:* an external SOCKS5h proxy in v1, auto-detecting `9050` (tor daemon) and `9150` (Tor Browser), with a field for another port. Arti stays behind a build feature until its onion-service client is proven against this server. It would add about 10 MB and a second Tor implementation to keep updated.
+* **D-2 Windows code signing.** Azure Trusted Signing or an OV certificate, or unsigned with checksums and minisign. *Default:* unsigned for the beta, with the SmartScreen steps on the download page. Buy signing before 1.0, because unsigned installers keep warning until they build reputation.
+* **D-3 Updater default and key custody.** *Default:*
+  * The app checks only when asked, and offers "check at startup" as an opt-in on first run.
+  * Signatures are verified, and the check goes over Tor in Tor mode.
+  * The updater key is a CI secret limited to the `desktop-release` environment, with required reviewers.
+  * The release key (`SHA256SUMS`) stays offline with the maintainer, who signs after checking CI's hashes.
+* **D-4 Hosting: Caddy static volume or GitHub Releases.** *Default:* the Caddy static volume, keeping two versions. Switch binaries to the GitHub redirect when monthly egress passes half the Droplet's allowance. Manifests and keys always stay on darkp2p.com.
+* **D-5 Folders.** An on-the-fly tar, which any browser receives, or a desktop-only `caps:["paths"]` extension that keeps the structure. *Default:* tar. It needs no extension, and the extension can come later as `chat` did.
+* **D-6 WebRTC stack.** webrtc-rs (pure Rust, small) or Google's libwebrtc through bindings (closest to the browsers, but tens of MB and a C++ toolchain). *Default:* webrtc-rs, with the WebSocket relay as the fallback the protocol already has. Revisit if D2's interop runs show ICE or SCTP failures against Chrome or Firefox.

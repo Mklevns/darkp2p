@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#0a0c0e" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="DarkP2P" />
@@ -81,7 +82,7 @@
             "name": "Does WebRTC hide my IP address?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay, turn on Hide my IP with a Pro token, or use a VPN or Tor Browser."
+              "text": "No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay or Hide my IP, or use a VPN or Tor Browser."
             }
           }
         ]
@@ -178,6 +179,7 @@
       cursor: pointer;
     }
     .toggle-row input { accent-color: var(--accent); }
+    .toggle-row[hidden] { display: none; }
     .link-btn {
       background: none;
       border: none;
@@ -214,6 +216,8 @@
       text-transform: uppercase;
     }
     button:hover:not(:disabled) { background: var(--accent); color: #000; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .dropzone:focus-visible { outline-offset: 4px; }
     button:disabled { border-color: var(--border); color: var(--muted); cursor: not-allowed; }
     .dropzone {
       text-align: center;
@@ -228,8 +232,20 @@
     .cancel-btn { display: block; width: 100%; margin: -8px 0 16px; border-color: var(--warn); color: var(--warn); }
     .cancel-btn:hover:not(:disabled) { background: var(--warn); color: #000; }
     .cancel-btn[hidden] { display: none; }
+    .row button[hidden] { display: none; }
+    .qr-box { margin-top: 10px; text-align: center; }
+    .qr-box[hidden] { display: none; }
+    .qr-box canvas { max-width: 100%; height: auto; image-rendering: pixelated; background: #fff; }
+    .qr-note { font-size: 0.75rem; color: var(--muted); margin-top: 6px; }
+    .badge[hidden] { display: none; }
     .rx-panel[hidden] { display: none; }
     .rx-panel progress { margin: 0 0 12px; }
+    .xfer-stats { font-size: 0.7rem; color: var(--muted); min-height: 1em; margin-top: 4px; }
+    .rx-panel .xfer-stats { margin: -8px 0 10px; }
+    .chat-log { max-height: 220px; overflow-y: auto; font-size: 0.8rem; margin-bottom: 10px; }
+    .chat-line { margin: 4px 0; white-space: pre-wrap; word-break: break-word; }
+    .chat-line.mine { color: var(--accent); }
+    .chat-line .chat-state { color: var(--muted); font-size: 0.7rem; margin-left: 6px; }
     .rx-panel .cancel-btn { margin: 0; }
     #log {
       font-size: 0.75rem;
@@ -452,13 +468,21 @@
     <div class="status-bar" aria-live="polite">
       <span class="badge" id="modeBadge">TUNNEL: STANDBY</span>
       <span class="badge" id="ipBadge">IP STATUS: WAITING FOR PEER</span>
+      <span class="badge" id="sasBadge" hidden></span>
     </div>
 
     <div class="box">
       <div style="font-size:0.75rem; margin-bottom:6px; color:var(--muted);">SHARE LINK WITH PEER:</div>
       <div class="row">
-        <input type="text" id="shareUrl" readonly placeholder="Requires JavaScript — no link yet" />
+        <input type="text" id="shareUrl" readonly aria-label="Share link" placeholder="Requires JavaScript — no link yet" />
         <button id="copyBtn">Copy</button>
+        <button type="button" id="shareBtn" hidden>Share</button>
+        <button type="button" id="clearClipBtn" hidden>Clear clipboard</button>
+        <button type="button" id="qrBtn" aria-expanded="false" aria-controls="qrBox">QR</button>
+      </div>
+      <div id="qrBox" class="qr-box" hidden>
+        <canvas id="qrCanvas" role="img" aria-label="QR code of the share link"></canvas>
+        <div class="qr-note">Scan it with the other device's camera. Like the link, it opens the room for whoever scans it: show it only to the person you are sending to.</div>
       </div>
       <noscript>
         <div class="noscript-note">JavaScript is turned off, so this page cannot make a link or encrypt anything. In Tor Browser the "Safest" security level turns it off: click the shield icon, choose "Standard", then reload.</div>
@@ -466,6 +490,10 @@
       <label class="toggle-row">
         <input type="checkbox" id="forceWsRelay" />
         Force WebSocket relay (mask IP from peer • 50 MB free / 500 MB Pro)
+      </label>
+      <label class="toggle-row" id="notifyRow" hidden>
+        <input type="checkbox" id="notifyToggle" />
+        Notify me when a file or message arrives while this tab is in the background
       </label>
     </div>
 
@@ -475,34 +503,45 @@
         <button type="button" class="link-btn" id="openProModalBtn">Get Pro Token →</button>
       </div>
       <div class="row">
-        <input type="text" id="proToken" placeholder="Paste token for strict NAT / firewall relay" />
+        <input type="text" id="proToken" aria-label="Pro token" placeholder="Paste token for strict NAT / firewall relay" />
         <button id="saveTokenBtn">Save</button>
       </div>
       <label class="toggle-row">
         <input type="checkbox" id="hideIpToggle" />
-        Hide my IP from peer (Pro — forces TURN relay, disables direct P2P)
+        Hide my IP from peer (TURN relay with Pro, else WebSocket relay • disables direct P2P)
       </label>
     </div>
 
-    <div class="box dropzone disabled" id="dropzone">
+    <div class="box dropzone disabled" id="dropzone" role="button" tabindex="0" aria-disabled="true" aria-labelledby="dropLabel">
       <div id="dropLabel">WAITING FOR PEER HANDSHAKE...</div>
-      <input type="file" id="fileInput" hidden disabled />
-      <progress id="progress" value="0" max="100"></progress>
+      <input type="file" id="fileInput" multiple hidden disabled />
+      <progress id="progress" value="0" max="100" aria-label="Send progress"></progress>
+      <div class="xfer-stats" id="txStats"></div>
     </div>
     <button type="button" id="cancelBtn" class="cancel-btn" hidden>Cancel send</button>
 
     <div class="box rx-panel" id="rxPanel" hidden>
       <div class="offer-text" id="rxLabel"></div>
-      <progress id="rxProgress" value="0" max="100"></progress>
+      <progress id="rxProgress" value="0" max="100" aria-label="Receive progress"></progress>
+      <div class="xfer-stats" id="rxStats"></div>
       <button type="button" id="cancelRxBtn" class="cancel-btn">Cancel receive</button>
     </div>
 
-    <div id="log"></div>
+    <div class="box chat" id="chatBox" hidden>
+      <div style="font-size:0.75rem; margin-bottom:6px; color:var(--muted);">CHAT (END-TO-END ENCRYPTED, NOT STORED):</div>
+      <div class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="Chat"></div>
+      <div class="row">
+        <input type="text" id="chatInput" aria-label="Chat message" autocomplete="off" placeholder="Message" />
+        <button type="button" id="chatSendBtn">Send</button>
+      </div>
+    </div>
+
+    <div id="log" role="log" aria-live="polite" aria-label="Activity"></div>
 
     <div class="monetize">
       <div class="vpn-banner">
         Direct WebRTC exposes your IP to your peer. To hide it, tick Force WebSocket relay,
-        use Hide my IP (Pro), or use a
+        use Hide my IP, or use a
         <a href="https://pr.tn/ref/CHFBFCM8" target="_blank" rel="noopener noreferrer sponsored">VPN</a>
         or Tor Browser.
       </div>
@@ -536,7 +575,7 @@
 
       <details>
         <summary>Does WebRTC hide my IP address?</summary>
-        <p>No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay, turn on Hide my IP with a Pro token, or use a <a href="https://pr.tn/ref/CHFBFCM8" target="_blank" rel="noopener noreferrer sponsored">VPN</a> or Tor Browser.</p>
+        <p>No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay or Hide my IP, or use a <a href="https://pr.tn/ref/CHFBFCM8" target="_blank" rel="noopener noreferrer sponsored">VPN</a> or Tor Browser.</p>
       </details>
     </section>
     </main>
@@ -555,7 +594,7 @@
       <div class="modal">
         <div class="modal-head">
           <h2 id="proModalTitle">PRO TURN RELAY ACCESS</h2>
-          <button type="button" id="closeProModalBtn" style="padding:4px 8px;">✕</button>
+          <button type="button" id="closeProModalBtn" aria-label="Close" style="padding:4px 8px;">✕</button>
         </div>
         <div class="modal-sub">
           Unlocks dedicated TURN relay traversal through strict corporate firewalls &amp; CGNAT, plus higher WebSocket relay caps for Tor Browser. No account. Payments go through NOWPayments, which keeps its own records.
@@ -614,6 +653,7 @@
     const MSG_KEY_MISMATCH = 'Key mismatch — the link was altered';
     const MSG_PEER_OUTDATED = 'Peer is running an outdated DARKP2P page — both sides reload';
     const MSG_SESSION_UNCONFIRMED = 'Peer did not confirm the session key — both sides reload';
+    const MSG_SAS_FAILED = 'Safety check failed — the peer broke its commitment. Do not trust this connection; open a fresh link';
     // Used only if the server's `ready` carries no relay budget (older server).
     const WS_RELAY_LIMIT_FREE = 50 * 1024 * 1024;
     const WS_RELAY_LIMIT_PRO = 500 * 1024 * 1024;
@@ -623,6 +663,11 @@
 
     const logEl = document.getElementById('log');
     const shareUrlEl = document.getElementById('shareUrl');
+    const sasBadge = document.getElementById('sasBadge');
+    const chatBox = document.getElementById('chatBox');
+    const chatLog = document.getElementById('chatLog');
+    const chatInput = document.getElementById('chatInput');
+    const chatSendBtn = document.getElementById('chatSendBtn');
     const proTokenEl = document.getElementById('proToken');
     const dropzone = document.getElementById('dropzone');
     const dropLabel = document.getElementById('dropLabel');
@@ -632,6 +677,18 @@
     const rxPanel = document.getElementById('rxPanel');
     const rxLabel = document.getElementById('rxLabel');
     const rxProgressEl = document.getElementById('rxProgress');
+    const txStatsEl = document.getElementById('txStats');
+    const rxStatsEl = document.getElementById('rxStats');
+
+    // Progress text, at most four times a second.
+    const STATS_INTERVAL_MS = 250;
+    function showStats(el, meter, done, total, force = false) {
+      const now = Date.now();
+      meter.add(now, done);
+      if (!force && now - (meter.shownAt || 0) < STATS_INTERVAL_MS) return;
+      meter.shownAt = now;
+      el.textContent = transferStatsText(done, total, meter.rate());
+    }
     const cancelRxBtn = document.getElementById('cancelRxBtn');
     const modeBadge = document.getElementById('modeBadge');
     const ipBadge = document.getElementById('ipBadge');
@@ -684,6 +741,14 @@
     function storageRemove(key) {
       try { localStorage.removeItem(key); } catch {}
     }
+    // This tab only. Holds the room and key so a reload rejoins the same room
+    // after the link has been taken out of the address bar.
+    function sessionGet(key) {
+      try { return sessionStorage.getItem(key); } catch { return null; }
+    }
+    function sessionSet(key, value) {
+      try { sessionStorage.setItem(key, value); } catch {}
+    }
 
     let badgeSeq = 0;
     // True once we've signaled an ICE candidate that reveals one of our real IPs,
@@ -692,6 +757,7 @@
     // not say whether the peer is the one that already saw the address, so the
     // badge never goes back to "masked" on a guess. Reload for a clean slate.
     let localIpSignaled = false;
+    let pcHidesIp = false; // the current RTCPeerConnection was made relay-only
 
     function setBadges(modeClass, modeText, ipClass, ipText) {
       modeBadge.className = `badge${modeClass ? ' ' + modeClass : ''}`;
@@ -770,6 +836,8 @@
     function setDropEnabled(enabled, label) {
       fileInput.disabled = !enabled;
       dropzone.classList.toggle('disabled', !enabled);
+      dropzone.setAttribute('aria-disabled', String(!enabled));
+      refreshChat();
       if (label) dropLabel.textContent = label;
     }
 
@@ -779,31 +847,57 @@
         : 'DROP FILE HERE OR CLICK TO SELECT';
     }
 
-    function initRoomAndKey() {
-      const rawHash = location.hash.slice(1);
-      const parts = rawHash.split(':');
+    const ROOM_SESSION_KEY = 'darkp2p_room';
+
+    // "<roomId>:<key>" -> { roomId, keyBytes }, or null if malformed.
+    function parseRoomFragment(raw) {
+      const parts = String(raw).split(':');
       if (parts.length === 2 && /^[a-f0-9]{16,64}$/i.test(parts[0]) && parts[1].length >= 43) {
         try {
           const keyBytes = fromBase64Url(parts[1]);
           if (keyBytes.length === 32) return { roomId: parts[0], keyBytes };
         } catch {}
       }
+      return null;
+    }
+
+    // A reload (or going back to the page) keeps this tab's room. Any other
+    // visit without a link gets a fresh room, even in a tab that had one.
+    function isReturnToPage() {
+      try {
+        const [nav] = performance.getEntriesByType('navigation');
+        return Boolean(nav) && (nav.type === 'reload' || nav.type === 'back_forward');
+      } catch {
+        return false;
+      }
+    }
+
+    function initRoomAndKey() {
+      const fromLink = parseRoomFragment(location.hash.slice(1));
+      if (fromLink) return fromLink;
+      if (isReturnToPage()) {
+        const fromTab = parseRoomFragment(sessionGet(ROOM_SESSION_KEY) || '');
+        if (fromTab) return fromTab;
+      }
       const roomBytes = crypto.getRandomValues(new Uint8Array(16));
       const keyBytes = crypto.getRandomValues(new Uint8Array(32));
       const roomId = Array.from(roomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-      return { roomId, keyBytes, isNew: true };
+      return { roomId, keyBytes };
     }
 
-    const { roomId, keyBytes, isNew: isNewRoom } = initRoomAndKey();
+    const { roomId, keyBytes } = initRoomAndKey();
     // The share link is built from the room ID and key themselves, never read
-    // back from location.href or location.hash: after `location.hash = ...`
-    // those can still hold the old URL for a moment (seen in Tor Browser),
-    // which gave a link without the room and key. The query string is left
-    // out on purpose, so a payment return (?NP_id=...) never ends up in it.
+    // back from location. The query string is left out on purpose, so a
+    // payment return (?NP_id=...) never ends up in it.
     const shareFragment = `${roomId}:${toBase64Url(keyBytes)}`;
     const shareUrl = `${location.origin}${location.pathname}#${shareFragment}`;
-    if (isNewRoom) location.hash = shareFragment;
     shareUrlEl.value = shareUrl;
+    // The key stays out of the address bar and this history entry: the link
+    // lives in the share box, and this tab's sessionStorage keeps the room for
+    // a reload. A link the browser opened is already in its history; no page
+    // can remove that, but the entry no longer holds the key.
+    sessionSet(ROOM_SESSION_KEY, shareFragment);
+    if (location.hash) history.replaceState(null, '', `${location.pathname}${location.search}`);
 
     // The link above needs neither of these, but nothing else works without
     // them. Web Crypto is missing on a plain http:// address (a .onion one is
@@ -817,42 +911,142 @@
         'Open the page over https:// or its .onion address, in an up-to-date browser.', 'err');
     }
 
+    // The Pro dialog takes focus when it opens, keeps Tab inside, and gives
+    // focus back to what opened it.
     const proModal = document.getElementById('proModal');
-    document.getElementById('openProModalBtn').onclick = () => proModal.classList.add('open');
-    document.getElementById('closeProModalBtn').onclick = () => proModal.classList.remove('open');
+    const closeProModalBtn = document.getElementById('closeProModalBtn');
+    let proModalReturnFocus = null;
+    function openProModal() {
+      proModalReturnFocus = document.activeElement;
+      proModal.classList.add('open');
+      closeProModalBtn.focus();
+    }
+    function closeProModal() {
+      if (!proModal.classList.contains('open')) return;
+      proModal.classList.remove('open');
+      if (proModalReturnFocus && typeof proModalReturnFocus.focus === 'function') proModalReturnFocus.focus();
+      proModalReturnFocus = null;
+    }
+    function trapFocus(container, e) {
+      const items = [...container.querySelectorAll('button:not([disabled]):not([hidden]), a[href], input:not([disabled])')];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    document.getElementById('openProModalBtn').onclick = openProModal;
+    closeProModalBtn.onclick = closeProModal;
     proModal.onclick = (e) => {
-      if (e.target === proModal) proModal.classList.remove('open');
+      if (e.target === proModal) closeProModal();
     };
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') proModal.classList.remove('open');
+      if (!proModal.classList.contains('open')) return;
+      if (e.key === 'Escape') closeProModal();
+      else if (e.key === 'Tab') trapFocus(proModal, e);
     });
 
     // Kept in memory too, so a token typed in still applies on the next
     // (re)join when the browser refuses to store it.
     let proToken = storageGet('darkp2p_token') || '';
     proTokenEl.value = proToken;
+    // The token is read on every join, so applying it means rejoining. The same
+    // happens whether or not the browser lets the page store it; only the
+    // message about keeping it differs.
     document.getElementById('saveTokenBtn').onclick = () => {
       proToken = proTokenEl.value.trim();
       if (proToken) {
         log(storageSet('darkp2p_token', proToken)
-          ? 'Pro token saved. Reload to apply.'
+          ? 'Pro token saved.'
           : 'This browser blocks site storage, so the token is kept for this tab only (a reload loses it).', 'ok');
-        if (!storageGet('darkp2p_token')) rejoinRoom('Rejoining the room to apply the Pro token...');
       } else {
         storageRemove('darkp2p_token');
         log('Pro token cleared.');
       }
+      applyOnNextJoin(proToken ? 'Rejoining the room to apply the Pro token...' : 'Rejoining the room without the Pro token...',
+        'The token applies when the transfer ends and the room is next joined.');
     };
 
+    // The link is the key to the room: anything that can read the clipboard
+    // can join. A page cannot check what is on the clipboard without asking
+    // for permission, so it is cleared on request rather than on a timer that
+    // could wipe something copied since.
+    const clearClipBtn = document.getElementById('clearClipBtn');
     document.getElementById('copyBtn').onclick = async () => {
       try {
         await navigator.clipboard.writeText(shareUrlEl.value);
-        log('Drop link copied to clipboard.', 'ok');
+        clearClipBtn.hidden = false;
+        log('Drop link copied. Clear the clipboard once you have pasted it: whoever has the link can join the room.', 'ok');
       } catch {
         shareUrlEl.select();
         log('Clipboard blocked — press Ctrl+C / Cmd+C to copy.', 'err');
       }
     };
+    clearClipBtn.onclick = async () => {
+      clearClipBtn.hidden = true;
+      try {
+        await navigator.clipboard.writeText('');
+        log('Clipboard cleared.', 'ok');
+      } catch {
+        log('Clipboard blocked — could not clear it.', 'err');
+      }
+    };
+
+    // The link as a QR code, for a phone next to the computer. Drawn on a
+    // canvas in this page (no image request), black on white with the
+    // four-module quiet zone scanners expect.
+    const QR_SCALE = 5;
+    const QR_QUIET = 4;
+    function drawQr(canvas, text) {
+      const qr = encodeQr(text);
+      const side = (qr.size + QR_QUIET * 2) * QR_SCALE;
+      canvas.width = side;
+      canvas.height = side;
+      const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (!ctx) return qr;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, side, side);
+      ctx.fillStyle = '#000000';
+      for (let y = 0; y < qr.size; y++) {
+        for (let x = 0; x < qr.size; x++) {
+          if (qr.modules[y][x]) ctx.fillRect((x + QR_QUIET) * QR_SCALE, (y + QR_QUIET) * QR_SCALE, QR_SCALE, QR_SCALE);
+        }
+      }
+      return qr;
+    }
+    const qrBtn = document.getElementById('qrBtn');
+    const qrBox = document.getElementById('qrBox');
+    qrBtn.onclick = () => {
+      const show = qrBox.hidden;
+      if (show) {
+        try {
+          drawQr(document.getElementById('qrCanvas'), shareUrlEl.value);
+        } catch {
+          log('The link is too long for a QR code — copy it instead.', 'err');
+          return;
+        }
+      }
+      qrBox.hidden = !show;
+      qrBtn.setAttribute('aria-expanded', String(show));
+    };
+
+    // The system share sheet, where the browser offers one (mostly phones).
+    const shareBtn = document.getElementById('shareBtn');
+    if (typeof navigator.share === 'function') {
+      shareBtn.hidden = false;
+      shareBtn.onclick = async () => {
+        try {
+          await navigator.share({ url: shareUrlEl.value });
+        } catch (err) {
+          if (!err || err.name !== 'AbortError') log('Sharing failed — copy the link instead.', 'err');
+        }
+      };
+    }
 
     // A paid invoice is remembered until its token is claimed, so a refresh,
     // a closed tab or a server restart cannot lose it.
@@ -996,10 +1190,8 @@
         }
       }
       if (paymentId !== null || params.get('invoiceId') !== null) {
-        // shareFragment, not location.hash: see the note where it is defined.
-        const cleanUrl = `${location.pathname}#${shareFragment}`;
-        history.replaceState(null, '', cleanUrl);
-        shareUrlEl.value = shareUrl;
+        // The room is kept in this tab's sessionStorage, not in the URL.
+        history.replaceState(null, '', location.pathname);
       }
 
       const claim = readPendingClaim();
@@ -1120,6 +1312,71 @@
       return hkdfAesKey(roomKey, salt, HKDF_INFO_TRANSFER);
     }
 
+    // ---- Safety number (an optional extension, offered as "sas" in the hello's caps) ----
+    // Each side commits to a random SAS nonce in its hello (sasCommit) and
+    // reveals it in its hello-ack, which it sends only after the peer's hello
+    // (and so the peer's commitment) has arrived. A party in the middle must
+    // therefore fix its own value before it learns the honest side's, and
+    // cannot search for values that make the two numbers match.
+    const SAS_CAP = 'sas';
+    const CHAT_CAP = 'chat';
+    // Chat (TECHNICAL_DESIGN §1.10, shared with Android): longest message in
+    // UTF-8 bytes, and messages that may await their receipt at once.
+    const CHAT_MAX_TEXT_BYTES = 8 * 1024;
+    const CHAT_WINDOW = 8;
+    // Names read from one hello's caps; more are ignored (as Android).
+    const CAPS_MAX_LISTED = 16;
+    const SAS_NONCE_LEN = 32;
+    const SAS_COMMIT_PREFIX = asciiBytes('darkp2p/v3/sas-commit');
+    const SAS_INFO_PREFIX = 'darkp2p/v3/sas:';
+
+    function checkSasNonce(nonce) {
+      if (!(nonce instanceof Uint8Array) || nonce.length !== SAS_NONCE_LEN) {
+        throw new FrameError('malformed', 'SAS nonce must be 32 bytes');
+      }
+    }
+
+    // SHA-256("darkp2p/v3/sas-commit" || sasNonce).
+    async function sasCommit(sasNonce) {
+      checkSasNonce(sasNonce);
+      const data = new Uint8Array(SAS_COMMIT_PREFIX.length + SAS_NONCE_LEN);
+      data.set(SAS_COMMIT_PREFIX, 0);
+      data.set(sasNonce, SAS_COMMIT_PREFIX.length);
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    }
+
+    // Six digits shown as "123 456". HKDF-SHA256 with the room key as input,
+    // salt = initNonce || respNonce || initSasNonce || respSasNonce and
+    // info = "darkp2p/v3/sas:" + lowercase room ID; the first 4 bytes, big
+    // endian, modulo 10^6. The room ID is included so that a link altered only
+    // in its room ID still gives the two people different numbers.
+    async function deriveSafetyNumber(roomKeyBytes, roomId, sas) {
+      if (!(roomKeyBytes instanceof Uint8Array) || roomKeyBytes.length !== ROOM_KEY_LEN) {
+        throw new FrameError('malformed', 'Room key must be 32 bytes');
+      }
+      if (typeof roomId !== 'string' || !/^[a-f0-9]{16,64}$/i.test(roomId)) {
+        throw new FrameError('malformed', 'Invalid room ID');
+      }
+      checkNonce(sas && sas.initNonce);
+      checkNonce(sas.respNonce);
+      checkSasNonce(sas.initSasNonce);
+      checkSasNonce(sas.respSasNonce);
+      const salt = new Uint8Array(2 * SESSION_NONCE_LEN + 2 * SAS_NONCE_LEN);
+      salt.set(sas.initNonce, 0);
+      salt.set(sas.respNonce, SESSION_NONCE_LEN);
+      salt.set(sas.initSasNonce, 2 * SESSION_NONCE_LEN);
+      salt.set(sas.respSasNonce, 2 * SESSION_NONCE_LEN + SAS_NONCE_LEN);
+      const base = await crypto.subtle.importKey('raw', roomKeyBytes, 'HKDF', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'HKDF', hash: 'SHA-256', salt, info: asciiBytes(SAS_INFO_PREFIX + roomId.toLowerCase()) },
+        base,
+        32
+      );
+      const n = new DataView(bits).getUint32(0, false) % 1_000_000;
+      const digits = String(n).padStart(6, '0');
+      return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+    }
+
     // LRU of one session's transfer keys: at most `max` entries, least recently used evicted.
     function createTransferKeyCache(roomKey, session, max) {
       checkNonce(session && session.initNonce);
@@ -1223,6 +1480,74 @@
         this.reason = reason;
       }
     }
+
+    // Received names and types are chosen by the peer, so they are treated as
+    // hostile before they are shown or used to save a file. A port of the
+    // Android client's FileNames (android/service/.../Files.kt): no path
+    // separators or reserved characters, no control or invisible formatting
+    // characters (a right-to-left override can make "exe.pdf" of "fdp.exe"),
+    // no leading dots, at most 200 UTF-8 bytes with the extension kept.
+    // parseMeta's own normalization is part of the wire contract, unchanged.
+    const FileNames = (() => {
+      const FALLBACK = 'download.bin';
+      const MAX_BYTES = 200;
+      // Java's Character.isWhitespace: space separators except the no-break
+      // ones, the ASCII whitespace controls, and line/paragraph separators.
+      const WHITESPACE = /^(?:[\t\n\v\f\r\x1C-\x1F\p{Zl}\p{Zp}]|(?![\u00A0\u2007\u202F])\p{Zs})$/u;
+      const DROPPED = /^[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}]$/u;
+      const RESERVED = /^[\/\\:*?"<>|]$/;
+      const MIME = /^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,63}\/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,63}$/;
+      const utf8Bytes = (ch) => {
+        const cp = ch.codePointAt(0);
+        return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      };
+      const utf8Length = (str) => {
+        let n = 0;
+        for (const ch of str) n += utf8Bytes(ch);
+        return n;
+      };
+
+      function safe(name) {
+        let cleaned = '';
+        // for...of walks code points; a lone surrogate comes out on its own.
+        for (const ch of String(name ?? '')) {
+          if (WHITESPACE.test(ch)) cleaned += ' ';
+          else if (DROPPED.test(ch)) continue;
+          else if (RESERVED.test(ch)) cleaned += '_';
+          else cleaned += ch;
+        }
+        let result = cleaned.replace(/ {2,}/g, ' ').replace(/^[. ]+/, '').replace(/[. ]+$/, '');
+        if (!result) return FALLBACK;
+
+        // Shorten the base name, never inside a character, keeping the extension.
+        if (utf8Length(result) > MAX_BYTES) {
+          const dot = result.lastIndexOf('.');
+          const ext = dot > 0 && result.length - dot <= 16 ? result.slice(dot) : '';
+          let budget = MAX_BYTES - utf8Length(ext);
+          let base = '';
+          for (const ch of result.slice(0, result.length - ext.length)) {
+            budget -= utf8Bytes(ch);
+            if (budget < 0) break;
+            base += ch;
+          }
+          result = base.replace(/ +$/, '') + ext || FALLBACK;
+        }
+        return result;
+      }
+
+      // The announced type if it is a plain "type/subtype", else a neutral one.
+      function safeMime(mime) {
+        return typeof mime === 'string' && MIME.test(mime) ? mime.toLowerCase() : 'application/octet-stream';
+      }
+
+      // What follows the last dot, if the name has a base before it.
+      function extension(name) {
+        const dot = name.lastIndexOf('.');
+        return dot > 0 ? name.slice(dot + 1) : '';
+      }
+
+      return { FALLBACK, safe, safeMime, extension };
+    })();
 
     class RxStateMachine {
       // Validates a decoded meta object and returns the normalized metadata.
@@ -1476,6 +1801,13 @@
     const RELAY_CTRL_RESERVE = 1024;
     const OPFS_TEMP_PREFIX = 'darkp2p-';
     const OPFS_STALE_MS = 24 * 3600 * 1000;
+    // A finished download's temp file is kept until a later page load, and at
+    // least this long, because the browser reads it while saving the download.
+    const OPFS_DONE_GRACE_MS = 3600 * 1000;
+    const OPFS_DONE_MAX = 64;
+    const OPFS_DONE_KEY = 'darkp2p_opfs_done'; // localStorage: [{name, at}]
+    // Left free in the origin's storage quota when receiving to it.
+    const OPFS_HEADROOM_BYTES = 1024 * 1024;
 
     // Delay before signaling reconnect attempt `attempt` (0-based): 1 s doubling to a
     // 30 s cap, with +-20 % jitter so many clients do not reconnect in lockstep.
@@ -1554,10 +1886,355 @@
     // OPFS temp files are named darkp2p-<createdAtMs>-<random>. A file older than
     // OPFS_STALE_MS is a leftover of a closed or crashed tab (another tab's live
     // transfer is younger).
+    // Transfer speed over the last few seconds, for the progress line.
+    class RateMeter {
+      constructor(windowMs = 3000) {
+        this.windowMs = windowMs;
+        this.samples = []; // [timeMs, totalBytes], oldest first; capped
+      }
+      add(now, total) {
+        this.samples.push([now, total]);
+        while (this.samples.length > 2 && now - this.samples[1][0] >= this.windowMs) this.samples.shift();
+        if (this.samples.length > 256) this.samples.splice(0, this.samples.length - 256);
+      }
+      // Bytes per second, or null until there is enough to say.
+      rate() {
+        if (this.samples.length < 2) return null;
+        const [t0, b0] = this.samples[0];
+        const [t1, b1] = this.samples[this.samples.length - 1];
+        if (t1 - t0 < 250) return null;
+        return Math.max(0, ((b1 - b0) * 1000) / (t1 - t0));
+      }
+    }
+
+    function formatBytes(n) {
+      if (!Number.isFinite(n) || n < 0) return '?';
+      if (n < 1024) return `${Math.round(n)} B`;
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let v = n / 1024;
+      let i = 0;
+      while (v >= 1024 && i < units.length - 1) {
+        v /= 1024;
+        i += 1;
+      }
+      return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+    }
+
+    function formatDuration(ms) {
+      const s = Math.max(1, Math.round(ms / 1000));
+      if (s < 60) return `${s} s`;
+      if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+      return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+    }
+
+    // "1.2 MB of 5.0 MB • 800.0 KB/s • 5 s left"; speed and time once known.
+    function transferStatsText(done, total, rate) {
+      const parts = [`${formatBytes(done)} of ${formatBytes(total)}`];
+      if (rate !== null && rate > 0) {
+        parts.push(`${formatBytes(rate)}/s`);
+        if (done < total) parts.push(`${formatDuration(((total - done) / rate) * 1000)} left`);
+      }
+      return parts.join(' • ');
+    }
+
     function isStaleTempName(name, now) {
       const m = /^darkp2p-(\d{1,15})-[a-z0-9]+$/.exec(name);
       return Boolean(m) && now - Number(m[1]) > OPFS_STALE_MS;
     }
+
+    // The finished-download list (localStorage) on a page load: which temp files
+    // to remove now and which entries to keep for a later load. Entries that are
+    // malformed or not our temp names are dropped without touching any file.
+    function planFinishedTemps(list, now) {
+      const remove = [];
+      const keep = [];
+      if (!Array.isArray(list)) return { remove, keep };
+      for (const entry of list.slice(-OPFS_DONE_MAX)) {
+        if (!entry || typeof entry.name !== 'string' || !Number.isFinite(entry.at)) continue;
+        if (!/^darkp2p-(\d{1,15})-[a-z0-9]+$/.test(entry.name)) continue;
+        if (now - entry.at >= OPFS_DONE_GRACE_MS) remove.push(entry.name);
+        else keep.push({ name: entry.name, at: entry.at });
+      }
+      return { remove, keep };
+    }
+
+    // Whether an origin-storage estimate leaves room for `size` more bytes.
+    // An estimate the browser does not give counts as room.
+    function storageHasRoom(estimate, size) {
+      if (!estimate || !Number.isFinite(estimate.quota) || !Number.isFinite(estimate.usage)) return true;
+      return estimate.quota - estimate.usage >= size + OPFS_HEADROOM_BYTES;
+    }
+    // ---- QR code (ISO/IEC 18004): byte mode, error correction level M ----
+    // Versions 1-15 (up to 412 bytes); a share link needs at most about 160.
+    // Written for this page so it stays free of third-party code; checked by
+    // the vectors in test/vectors/v3.json ("qr"), which the Android app's test
+    // decodes with ZXing.
+    const encodeQr = (() => {
+      // Level M per version: EC codewords per block, then block count and data
+      // codewords per block for group 1 and group 2.
+      const BLOCKS_M = [null,
+        [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0],
+        [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44],
+        [30, 1, 50, 4, 51], [22, 6, 36, 2, 37], [22, 8, 37, 1, 38], [24, 4, 40, 5, 41], [24, 5, 41, 5, 42]];
+      const MAX_VERSION = 15;
+      const FORMAT_ECL_M = 0; // format bits of level M
+
+      // GF(256) with the QR polynomial x^8 + x^4 + x^3 + x^2 + 1.
+      const EXP = new Uint8Array(512);
+      const LOG = new Uint8Array(256);
+      for (let i = 0, x = 1; i < 255; i++) {
+        EXP[i] = x;
+        LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+      const mul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+
+      // Reed-Solomon generator of the given degree, without its leading 1.
+      function rsDivisor(degree) {
+        const r = new Array(degree).fill(0);
+        r[degree - 1] = 1;
+        let root = 1;
+        for (let i = 0; i < degree; i++) {
+          for (let j = 0; j < degree; j++) {
+            r[j] = mul(r[j], root);
+            if (j + 1 < degree) r[j] ^= r[j + 1];
+          }
+          root = mul(root, 2);
+        }
+        return r;
+      }
+      function rsRemainder(data, divisor) {
+        const r = new Array(divisor.length).fill(0);
+        for (const b of data) {
+          const factor = b ^ r.shift();
+          r.push(0);
+          for (let i = 0; i < divisor.length; i++) r[i] ^= mul(divisor[i], factor);
+        }
+        return r;
+      }
+
+      // Modules left for data and EC after the function patterns.
+      function rawModules(ver) {
+        let r = (16 * ver + 128) * ver + 64;
+        if (ver >= 2) {
+          const n = Math.floor(ver / 7) + 2;
+          r -= (25 * n - 10) * n - 55;
+          if (ver >= 7) r -= 36;
+        }
+        return r;
+      }
+      function dataCodewords(ver) {
+        const [, c1, d1, c2, d2] = BLOCKS_M[ver];
+        return c1 * d1 + c2 * d2;
+      }
+      function alignmentPositions(ver) {
+        if (ver === 1) return [];
+        const size = ver * 4 + 17;
+        const n = Math.floor(ver / 7) + 2;
+        const step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+        const out = [6];
+        for (let pos = size - 7; out.length < n; pos -= step) out.splice(1, 0, pos);
+        return out;
+      }
+      const bit = (x, i) => ((x >>> i) & 1) !== 0;
+
+      function encodeCodewords(bytes, ver) {
+        const capacityBits = dataCodewords(ver) * 8;
+        const bits = [];
+        const put = (value, len) => { for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1); };
+        put(0b0100, 4);
+        put(bytes.length, ver <= 9 ? 8 : 16);
+        for (const b of bytes) put(b, 8);
+        put(0, Math.min(4, capacityBits - bits.length));
+        put(0, (8 - (bits.length % 8)) % 8);
+        for (let pad = 0xec; bits.length < capacityBits; pad ^= 0xec ^ 0x11) put(pad, 8);
+        const data = [];
+        for (let i = 0; i < bits.length; i += 8) {
+          let b = 0;
+          for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+          data.push(b);
+        }
+        // Split into blocks, add EC to each, then interleave.
+        const [ec, c1, d1, c2, d2] = BLOCKS_M[ver];
+        const divisor = rsDivisor(ec);
+        const blocks = [];
+        let k = 0;
+        for (let i = 0; i < c1 + c2; i++) {
+          const len = i < c1 ? d1 : d2;
+          const dat = data.slice(k, k + len);
+          k += len;
+          blocks.push({ dat, ecc: rsRemainder(dat, divisor) });
+        }
+        const out = [];
+        for (let i = 0; i < Math.max(d1, d2); i++) for (const b of blocks) if (i < b.dat.length) out.push(b.dat[i]);
+        for (let i = 0; i < ec; i++) for (const b of blocks) out.push(b.ecc[i]);
+        if (out.length !== Math.floor(rawModules(ver) / 8)) throw new Error('QR codeword count mismatch');
+        return out;
+      }
+
+      function build(ver, codewords) {
+        const size = ver * 4 + 17;
+        const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+        const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+        const setFn = (x, y, dark) => { modules[y][x] = dark; fn[y][x] = true; };
+
+        for (let i = 0; i < size; i++) {
+          setFn(6, i, i % 2 === 0);
+          setFn(i, 6, i % 2 === 0);
+        }
+        for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+          for (let dy = -4; dy <= 4; dy++) {
+            for (let dx = -4; dx <= 4; dx++) {
+              const x = cx + dx;
+              const y = cy + dy;
+              if (x < 0 || x >= size || y < 0 || y >= size) continue;
+              const d = Math.max(Math.abs(dx), Math.abs(dy));
+              setFn(x, y, d !== 2 && d !== 4);
+            }
+          }
+        }
+        const align = alignmentPositions(ver);
+        const last = align.length - 1;
+        for (let i = 0; i < align.length; i++) {
+          for (let j = 0; j < align.length; j++) {
+            if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) continue;
+            for (let dy = -2; dy <= 2; dy++) {
+              for (let dx = -2; dx <= 2; dx++) setFn(align[i] + dx, align[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+            }
+          }
+        }
+        const drawFormat = (mask) => {
+          const data = (FORMAT_ECL_M << 3) | mask;
+          let rem = data;
+          for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+          const bits = ((data << 10) | rem) ^ 0x5412;
+          for (let i = 0; i <= 5; i++) setFn(8, i, bit(bits, i));
+          setFn(8, 7, bit(bits, 6));
+          setFn(8, 8, bit(bits, 7));
+          setFn(7, 8, bit(bits, 8));
+          for (let i = 9; i < 15; i++) setFn(14 - i, 8, bit(bits, i));
+          for (let i = 0; i < 8; i++) setFn(size - 1 - i, 8, bit(bits, i));
+          for (let i = 8; i < 15; i++) setFn(8, size - 15 + i, bit(bits, i));
+          setFn(8, size - 8, true);
+        };
+        drawFormat(0);
+        if (ver >= 7) {
+          let rem = ver;
+          for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+          const bits = (ver << 12) | rem;
+          for (let i = 0; i < 18; i++) {
+            const a = size - 11 + (i % 3);
+            const b = Math.floor(i / 3);
+            setFn(a, b, bit(bits, i));
+            setFn(b, a, bit(bits, i));
+          }
+        }
+        // Data in the zigzag order, right to left in column pairs.
+        let i = 0;
+        for (let right = size - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          for (let vert = 0; vert < size; vert++) {
+            for (let j = 0; j < 2; j++) {
+              const x = right - j;
+              const upward = ((right + 1) & 2) === 0;
+              const y = upward ? size - 1 - vert : vert;
+              if (!fn[y][x] && i < codewords.length * 8) {
+                modules[y][x] = bit(codewords[i >>> 3], 7 - (i & 7));
+                i++;
+              }
+            }
+          }
+        }
+
+        const MASKS = [
+          (x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+          (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+          (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+        ];
+        const applyMask = (m) => {
+          for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && MASKS[m](x, y)) modules[y][x] = !modules[y][x];
+        };
+        const penalty = () => {
+          let result = 0;
+          const addHistory = (run, h) => {
+            if (h[0] === 0) run += size; // the light border before the first run
+            h.pop();
+            h.unshift(run);
+          };
+          const countPatterns = (h) => {
+            const n = h[1];
+            const core = n > 0 && h[2] === n && h[3] === n * 3 && h[4] === n && h[5] === n;
+            return (core && h[0] >= n * 4 && h[6] >= n ? 1 : 0) + (core && h[6] >= n * 4 && h[0] >= n ? 1 : 0);
+          };
+          const terminate = (color, run, h) => {
+            if (color) {
+              addHistory(run, h);
+              run = 0;
+            }
+            addHistory(run + size, h);
+            return countPatterns(h);
+          };
+          for (const get of [(a, b) => modules[a][b], (a, b) => modules[b][a]]) {
+            for (let a = 0; a < size; a++) {
+              let color = false;
+              let run = 0;
+              const h = [0, 0, 0, 0, 0, 0, 0];
+              for (let b = 0; b < size; b++) {
+                if (get(a, b) === color) {
+                  run++;
+                  if (run === 5) result += 3;
+                  else if (run > 5) result++;
+                } else {
+                  addHistory(run, h);
+                  if (!color) result += countPatterns(h) * 40;
+                  color = get(a, b);
+                  run = 1;
+                }
+              }
+              result += terminate(color, run, h) * 40;
+            }
+          }
+          for (let y = 0; y < size - 1; y++) {
+            for (let x = 0; x < size - 1; x++) {
+              const c = modules[y][x];
+              if (c === modules[y][x + 1] && c === modules[y + 1][x] && c === modules[y + 1][x + 1]) result += 3;
+            }
+          }
+          let dark = 0;
+          for (const row of modules) for (const m of row) if (m) dark++;
+          const total = size * size;
+          result += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+          return result;
+        };
+        let best = 0;
+        let bestScore = Infinity;
+        for (let m = 0; m < 8; m++) {
+          applyMask(m);
+          drawFormat(m);
+          const score = penalty();
+          if (score < bestScore) {
+            bestScore = score;
+            best = m;
+          }
+          applyMask(m);
+        }
+        applyMask(best);
+        drawFormat(best);
+        return { version: ver, mask: best, size, modules };
+      }
+
+      return function encodeQr(text) {
+        const bytes = new TextEncoder().encode(String(text));
+        for (let ver = 1; ver <= MAX_VERSION; ver++) {
+          const need = 4 + (ver <= 9 ? 8 : 16) + bytes.length * 8;
+          if (need <= dataCodewords(ver) * 8) return build(ver, encodeCodewords(bytes, ver));
+        }
+        throw new Error('Too long for a QR code');
+      };
+    })();
+
     // ==END darkp2p-framing==
 
     const roomKeyReady = pageUnsupported ? new Promise(() => {}) : importRoomKey(keyBytes);
@@ -1590,8 +2267,15 @@
 
     let myRole = null;
     let peerRole = null;
-    // 'idle' | 'pending' | 'ok' | 'mismatch' | 'outdated'
+    // 'idle' | 'pending' | 'ok' | 'mismatch' | 'outdated' | 'sas'
     let handshake = 'idle';
+    // Safety number. mySas is our SAS nonce for our current hello: revealed at
+    // most once, so a session the peer renews without a new hello from us gets
+    // no number rather than a second reveal it could search against.
+    let mySas = null;          // { nonce: Uint8Array, revealed: boolean }
+    let peerSasCommit = null;  // from the peer's hello of the current session
+    let peerOffersChat = false; // ...and whether it offered chat
+    let shownSas = null;       // the number last shown in this pairing
     let helloTimer = null;
     // WebSocket relay waiting states, all cleared by resetHandshake():
     let relayRetryTimer = null;   // the server's relay was full; a retry is scheduled
@@ -1660,6 +2344,7 @@
       if (!rx) return;
       const prev = rx;
       rx = null;
+      updateWakeLock();
       markTransferEnded(prev.transferId);
       if (prev.offerEl) prev.offerEl.remove();
       rxPanel.hidden = true;
@@ -1723,6 +2408,9 @@
       helloTimer = null;
       handshake = 'idle';
       myNonce = peerNonce = session = null;
+      mySas = peerSasCommit = null;
+      peerOffersChat = false;
+      setSasBadge(null);
       clearTimeout(relayRetryTimer);
       relayRetryTimer = null;
       relayBusyShown = relayIdle = relayExhausted = false;
@@ -1730,7 +2418,7 @@
 
     // A failed key check stays on screen until the next pairing.
     function handshakeFailed() {
-      return handshake === 'mismatch' || handshake === 'outdated';
+      return handshake === 'mismatch' || handshake === 'outdated' || handshake === 'sas';
     }
 
     function failHandshake(kind) {
@@ -1738,21 +2426,30 @@
       helloTimer = null;
       if (handshake === kind) return;
       handshake = kind;
-      const msg = kind === 'mismatch' ? MSG_KEY_MISMATCH : MSG_PEER_OUTDATED;
+      const msg = kind === 'mismatch' ? MSG_KEY_MISMATCH : kind === 'sas' ? MSG_SAS_FAILED : MSG_PEER_OUTDATED;
+      if (kind === 'sas') setSasBadge('SAFETY NUMBER: FAILED', 'err');
       abortAllTransfersLocally();
       log(msg, 'err');
       setDropEnabled(false, msg);
     }
 
     // Queued like every other frame, so our hello always leaves before our hello-ack.
-    function sendHello(channel, nonce) {
+    // Our hello also offers the safety number and commits to our SAS nonce.
+    // A peer that does not know "sas" reads only v and nonce.
+    function sendHello(channel, nonce, sasNonce) {
       const transferId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
       sendQueued(channel, async () => encodeFrame({
         type: FRAME_TYPE_HELLO,
         role: myRole,
         transferId,
         seq: 0,
-        payload: encoder.encode(JSON.stringify({ type: 'hello', v: 3, nonce: toBase64Url(nonce) })),
+        payload: encoder.encode(JSON.stringify({
+          type: 'hello',
+          v: 3,
+          nonce: toBase64Url(nonce),
+          caps: [CHAT_CAP, SAS_CAP],
+          sasCommit: toBase64Url(await sasCommit(sasNonce)),
+        })),
         key: await deriveHelloKey(await roomKeyReady, transferId),
       })).catch((err) => log(`Hello failed: ${err.message}`, 'err'));
     }
@@ -1767,11 +2464,22 @@
       const nonces = myRole === ROLE_INITIATOR
         ? { initNonce: myNonce, respNonce: peerNonce }
         : { initNonce: peerNonce, respNonce: myNonce };
-      session = { keys: createTransferKeyCache(roomKey, nonces, TRANSFER_KEY_CACHE_MAX) };
+      session = { keys: createTransferKeyCache(roomKey, nonces, TRANSFER_KEY_CACHE_MAX), nonces, sas: null };
+      setSasBadge(null);
+      const ack = { type: 'hello-ack', v: 3 };
+      // Reveal our SAS nonce only to a peer that committed to its own in this
+      // session's hello, and only once.
+      if (peerSasCommit && mySas && !mySas.revealed) {
+        mySas.revealed = true;
+        ack.sasNonce = toBase64Url(mySas.nonce);
+        session.sas = { myNonce: mySas.nonce, peerCommit: peerSasCommit };
+      }
+      session.peerOffersSas = Boolean(peerSasCommit);
+      session.peerOffersChat = peerOffersChat;
       const ch = getActiveChannel();
       if (isChannelOpen(ch)) {
         const transferId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
-        sendCtrl(ch, transferId, 0, { type: 'hello-ack', v: 3 }).catch(() => {});
+        sendCtrl(ch, transferId, 0, ack).catch(() => {});
       }
     }
 
@@ -1802,9 +2510,10 @@
     // Called whenever a transport opens (DataChannel or WS relay): new nonce, new session.
     function startHandshake(channel) {
       myNonce = crypto.getRandomValues(new Uint8Array(SESSION_NONCE_LEN));
+      mySas = { nonce: crypto.getRandomValues(new Uint8Array(SAS_NONCE_LEN)), revealed: false };
       session = null;
-      sendHello(channel, myNonce);
-      if (handshake === 'mismatch' || handshake === 'outdated') return;
+      sendHello(channel, myNonce, mySas.nonce);
+      if (handshakeFailed()) return;
       endTransfersForNewSession();
       enterPending();
       updateSession();
@@ -1825,19 +2534,282 @@
       if (peerNonce && sameTransferId(nonce, peerNonce)) return;
       endTransfersForNewSession();
       peerNonce = nonce;
+      peerSasCommit = parseSasCommit(ctrl);
+      peerOffersChat = Array.isArray(ctrl.caps) &&
+        ctrl.caps.slice(0, CAPS_MAX_LISTED).some((c) => c === CHAT_CAP);
       session = null;
       if (handshake === 'ok' || handshake === 'pending') enterPending();
       updateSession();
     }
 
+    // The peer's commitment from its hello, if it offered the safety number.
+    function parseSasCommit(ctrl) {
+      if (!Array.isArray(ctrl.caps) || !ctrl.caps.includes(SAS_CAP) || typeof ctrl.sasCommit !== 'string') return null;
+      try {
+        const commit = fromBase64Url(ctrl.sasCommit);
+        return commit.length === 32 ? commit : null;
+      } catch {
+        return null;
+      }
+    }
+
     // The peer derived the same session key (its hello-ack decrypted under it).
-    function acceptHelloAck() {
+    function acceptHelloAck(ctrl) {
       if (handshake !== 'pending') return;
       clearTimeout(helloTimer);
       helloTimer = null;
       handshake = 'ok';
       log('Peer key verified, session key confirmed (wire format v3).', 'ok');
       enableDropIfReady();
+      showSafetyNumber(session, ctrl).catch((err) => log(`Safety number failed: ${err.message}`, 'err'));
+    }
+
+    // null hides the badge.
+    function setSasBadge(text, cls) {
+      sasBadge.hidden = text === null;
+      sasBadge.textContent = text === null ? '' : text;
+      sasBadge.className = cls ? `badge ${cls}` : 'badge';
+    }
+
+    async function showSafetyNumber(current, ctrl) {
+      if (!current.peerOffersSas) {
+        setSasBadge('SAFETY NUMBER: PEER\'S APP TOO OLD', 'accent');
+        log('No safety number: the peer\'s page or app does not offer one yet.');
+        return;
+      }
+      let peerSasNonce = null;
+      try {
+        peerSasNonce = typeof ctrl.sasNonce === 'string' ? fromBase64Url(ctrl.sasNonce) : null;
+      } catch {}
+      if (!current.sas || !peerSasNonce) {
+        // A session renewed without a new hello on one side: that side's SAS
+        // nonce was already revealed, so this session has no number.
+        setSasBadge('SAFETY NUMBER: RELOAD BOTH SIDES', 'accent');
+        log('No safety number for this session (it was renewed). Reload both pages to get one.');
+        return;
+      }
+      const expected = peerSasNonce.length === SAS_NONCE_LEN ? await sasCommit(peerSasNonce) : null;
+      if (session !== current) return;
+      if (!expected || !sameBytes(expected, current.sas.peerCommit)) {
+        failHandshake('sas');
+        return;
+      }
+      const mine = current.sas.myNonce;
+      const sasNonces = myRole === ROLE_INITIATOR
+        ? { initSasNonce: mine, respSasNonce: peerSasNonce }
+        : { initSasNonce: peerSasNonce, respSasNonce: mine };
+      const number = await deriveSafetyNumber(keyBytes, roomId, { ...current.nonces, ...sasNonces });
+      if (session !== current || handshake !== 'ok') return;
+      setSasBadge(`SAFETY NUMBER: ${number}`, 'ok');
+      log(shownSas !== null && shownSas !== number
+        ? `New session — the safety number is now ${number}. Compare it again with your peer.`
+        : `Safety number: ${number}. Compare it with your peer by voice or another channel than the link's. ` +
+          'If the numbers differ, someone altered the link: stop and open a fresh one.', 'ok');
+      shownSas = number;
+    }
+
+    // ---- Background alerts ----
+    // An offer or a message that arrives while the tab is in the background
+    // puts a count in the title until the tab is looked at again, and, if the
+    // user turned it on and the browser allows it, shows a notification. The
+    // notification says what happened, never a file name or message text: the
+    // system may keep it in its notification history.
+    const BASE_TITLE = document.title;
+    const NOTIFY_KEY = 'darkp2p_notify';
+    let unseenAlerts = 0;
+    const NotificationApi = typeof window.Notification === 'function' ? window.Notification : null;
+    const notifyRow = document.getElementById('notifyRow');
+    const notifyToggle = document.getElementById('notifyToggle');
+    if (NotificationApi) {
+      notifyRow.hidden = false;
+      notifyToggle.checked = storageGet(NOTIFY_KEY) === '1' && NotificationApi.permission === 'granted';
+      notifyToggle.onchange = async () => {
+        if (!notifyToggle.checked) {
+          storageRemove(NOTIFY_KEY);
+          return;
+        }
+        let permission = NotificationApi.permission;
+        try {
+          if (permission === 'default') permission = await NotificationApi.requestPermission();
+        } catch {
+          permission = 'denied';
+        }
+        if (permission === 'granted') {
+          storageSet(NOTIFY_KEY, '1');
+          log('Notifications on: you will be told when a file or message arrives in a background tab.', 'ok');
+        } else {
+          notifyToggle.checked = false;
+          storageRemove(NOTIFY_KEY);
+          log('The browser does not allow notifications for this site — the tab title still shows a count.', 'err');
+        }
+      };
+    }
+
+    function notifyBackground(what) {
+      if (!document.hidden) return;
+      unseenAlerts += 1;
+      document.title = `(${unseenAlerts}) ${what} — ${BASE_TITLE}`;
+      if (!NotificationApi || !notifyToggle.checked || NotificationApi.permission !== 'granted') return;
+      try {
+        const n = new NotificationApi('DarkP2P', { body: what, tag: 'darkp2p' });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      } catch {
+        // Some browsers allow notifications only from a service worker.
+      }
+    }
+
+    // A screen wake lock while a file is being sent or received, so the
+    // device does not sleep and drop the connection. Browsers release it when
+    // the tab is hidden; it is taken again when the tab comes back.
+    let wakeLock = null;
+    let wakeLockPending = false;
+    const transferBusy = () => pumping || Boolean(rx && ['receiving', 'verifying'].includes(rx.machine.phase));
+    async function updateWakeLock() {
+      const want = transferBusy() && !document.hidden && typeof navigator.wakeLock?.request === 'function';
+      if (want && !wakeLock && !wakeLockPending) {
+        wakeLockPending = true;
+        try {
+          const lock = await navigator.wakeLock.request('screen');
+          wakeLock = lock;
+          if (typeof lock.addEventListener === 'function') {
+            lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+          }
+        } catch {
+          wakeLock = null; // Not allowed (battery saver, policy): transfers work without it.
+        } finally {
+          wakeLockPending = false;
+        }
+        if (!transferBusy()) updateWakeLock();
+      } else if (!want && wakeLock) {
+        const lock = wakeLock;
+        wakeLock = null;
+        Promise.resolve(lock.release()).catch(() => {});
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && unseenAlerts) {
+        unseenAlerts = 0;
+        document.title = BASE_TITLE;
+      }
+      updateWakeLock();
+    });
+
+    // ---- Chat (with any peer whose hello offers it: Android, or another page) ----
+    // One stream per side per session: a random transfer ID whose CTRL frames are
+    // numbered 0, 1, 2, ... under the session key. A frame is a message or the
+    // receipt for every message up to frame n of the other side's stream. The
+    // text only ever goes into the chat box, never into the log.
+    let chatStream = null; // { session, myId, myNext, peerId, peerNext, unacked: [{ seq, line }] }
+    const CHAT_LINES_MAX = 500;
+
+    function chatEnabled() {
+      return handshake === 'ok' && Boolean(session) && Boolean(session.peerOffersChat) && isChannelOpen(getActiveChannel());
+    }
+
+    // The stream of the current session; a session change ends the old one.
+    function currentChat() {
+      if (chatStream && chatStream.session === session) return chatStream;
+      if (chatStream) {
+        for (const { line } of chatStream.unacked) setChatState(line, 'not confirmed (connection renewed)');
+      }
+      chatStream = session ? { session, myId: null, myNext: 0, peerId: null, peerNext: 0, unacked: [] } : null;
+      return chatStream;
+    }
+
+    function refreshChat() {
+      currentChat();
+      const on = chatEnabled();
+      chatBox.hidden = !on;
+      chatSendBtn.disabled = !on;
+    }
+
+    function addChatLine(text, mine) {
+      const line = document.createElement('div');
+      line.className = mine ? 'chat-line mine' : 'chat-line';
+      const body = document.createElement('span');
+      body.textContent = `${mine ? 'You' : 'Peer'}: ${text}`;
+      line.append(body);
+      chatLog.appendChild(line);
+      while (chatLog.children.length > CHAT_LINES_MAX) chatLog.children[0].remove();
+      chatLog.scrollTop = chatLog.scrollHeight;
+      return line;
+    }
+
+    function setChatState(line, text) {
+      let state = line.chatState;
+      if (!state) {
+        state = document.createElement('span');
+        state.className = 'chat-state';
+        line.append(state);
+        line.chatState = state;
+      }
+      state.textContent = text;
+    }
+
+    function sendChatFrame(stream, obj) {
+      if (stream.myNext > 0xFFFFFFFF) return null;
+      if (!stream.myId) stream.myId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
+      const seq = stream.myNext++;
+      sendCtrl(getActiveChannel(), stream.myId, seq, obj, stream.session.keys).catch(() => {});
+      return seq;
+    }
+
+    // Returns null when sent, or why not.
+    function sendChat(text) {
+      const stream = currentChat();
+      if (!chatEnabled() || !stream) return 'Chat is not available right now.';
+      if (!text) return 'Type a message first.';
+      const bytes = encoder.encode(text).length;
+      if (bytes > CHAT_MAX_TEXT_BYTES) return `Too long: at most ${CHAT_MAX_TEXT_BYTES} bytes.`;
+      if (stream.unacked.length >= CHAT_WINDOW) return 'Wait for the peer to receive the earlier messages.';
+      // On the relay the message and its receipt count against the room.
+      const cost = 2 * FRAME_OVERHEAD + bytes + 64;
+      if (transportMode === 'ws' && relayBudget && relayBudget.remaining - cost < RELAY_MIN_REMAINING) {
+        return 'Not enough relay allowance left in this room.';
+      }
+      const seq = sendChatFrame(stream, { type: 'chat', text });
+      if (seq === null) return 'Chat is not available right now.';
+      const line = addChatLine(text, true);
+      setChatState(line, 'sending');
+      stream.unacked.push({ seq, line });
+      return null;
+    }
+
+    // A frame of the peer's stream. A refusal drops the frame and nothing else:
+    // chat never ends a file transfer.
+    function onChatFrame(transferId, seq, ctrl) {
+      const stream = currentChat();
+      const inOrder = stream && (stream.peerId === null ? seq === 0
+        : sameTransferId(transferId, stream.peerId) && seq === stream.peerNext);
+      const refuse = () => log('A chat frame was refused (out of order or malformed).', 'err');
+      if (!chatEnabled() || !inOrder) return refuse();
+      if (ctrl.type === 'chat') {
+        const text = typeof ctrl.text === 'string' ? ctrl.text : '';
+        if (!text || encoder.encode(text).length > CHAT_MAX_TEXT_BYTES) return refuse();
+        stream.peerId = transferId;
+        stream.peerNext = seq + 1;
+        addChatLine(text, false);
+        sendChatFrame(stream, { type: 'chat-ack', seq });
+        notifyBackground('New chat message');
+        return;
+      }
+      const upTo = ctrl.seq;
+      // A receipt for a frame we have not sent is not a receipt.
+      if (!Number.isSafeInteger(upTo) || upTo < 0 || upTo >= stream.myNext) return refuse();
+      stream.peerId = transferId;
+      stream.peerNext = seq + 1;
+      while (stream.unacked.length && stream.unacked[0].seq <= upTo) setChatState(stream.unacked.shift().line, 'delivered');
+    }
+
+    function sameBytes(a, b) {
+      if (a.length !== b.length) return false;
+      let diff = 0;
+      for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+      return diff === 0;
     }
 
     // The room's relay budget is spent: nothing more can cross the relay, so no
@@ -1904,12 +2876,26 @@
     // Leaves and rejoins the room on a new signaling connection. The server then
     // pairs both peers afresh, so each side renegotiates from its current settings.
     let rejoining = false;
-    function rejoinRoom(message) {
+    function rejoinRoom(message, { closeTunnel = false } = {}) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       log(message);
+      // A direct tunnel survives a re-pair (see 'ready'); close it when the
+      // reason for rejoining is that it was negotiated under other settings.
+      if (closeTunnel) cleanupPeer();
       rejoining = true;
       ws.close();
       return true;
+    }
+
+    // A setting read at join time changed. With a peer and no transfer running,
+    // rejoin now; otherwise say when it applies.
+    function applyOnNextJoin(rejoinMessage, laterMessage) {
+      if (myRole === null || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (tx || rx) {
+        log(laterMessage);
+        return;
+      }
+      rejoinRoom(rejoinMessage, { closeTunnel: true });
     }
 
     document.getElementById('forceWsRelay').onchange = (e) => {
@@ -1925,6 +2911,33 @@
       if (transportMode === 'ws' && myRole !== null && typeof RTCPeerConnection !== 'undefined') {
         rejoinRoom('Leaving the WebSocket relay to try direct P2P — your IP will be visible to the peer. ' +
           'Reconnecting...');
+      }
+    };
+
+    // As Android's setPolicy: "Hide my IP" changed in an open room.
+    document.getElementById('hideIpToggle').onchange = (e) => {
+      if (myRole === null) return; // the next 'ready' reads the box anyway
+      const hideIp = e.target.checked;
+      const forceWs = document.getElementById('forceWsRelay').checked;
+      const webRtc = typeof RTCPeerConnection !== 'undefined';
+      if (hideIp) {
+        if (localIpSignaled) {
+          log('Your IP address was already shared with this peer, and that cannot be taken back. ' +
+            'Hide my IP applies to the connection from now on.', 'err');
+        }
+        // On the relay the peer never sees our address; nothing to change.
+        if (transportMode === 'ws') return;
+        if (pc && !pcHidesIp) {
+          rejoinRoom(relayEnabled
+            ? 'Reconnecting through the Pro TURN relay to hide your IP...'
+            : 'Reconnecting through the encrypted WebSocket relay to hide your IP (no Pro token for TURN)...',
+          { closeTunnel: true });
+        }
+        return;
+      }
+      if (forceWs || !webRtc) return;
+      if (transportMode === 'ws' || (pc && pcHidesIp)) {
+        rejoinRoom('Hide my IP is off: reconnecting to try direct P2P — your IP will be visible to the peer.', { closeTunnel: true });
       }
     };
 
@@ -2044,6 +3057,8 @@
         sendCtrl(channel, transferId, 1, { type: 'abort', reason: 'integrity' }).catch(() => {});
         throw err;
       }
+      // From here on, only the cleaned name and type are shown or saved.
+      meta = { ...meta, name: FileNames.safe(meta.name), mime: FileNames.safeMime(meta.mime) };
 
       // One incoming transfer at a time; an outgoing one does not count.
       if (rx) {
@@ -2083,7 +3098,32 @@
         declineForSize(state);
         return;
       }
+      if (state.saveMode === 'opfs') {
+        const room = await opfsHasRoom(meta.size);
+        if (rx !== state) return;
+        if (!room) {
+          declineForSpace(state);
+          return;
+        }
+      }
       showOffer(state);
+    }
+
+    async function opfsHasRoom(size) {
+      try {
+        return storageHasRoom(await navigator.storage?.estimate?.(), size);
+      } catch {
+        return true;
+      }
+    }
+
+    function declineForSpace(state) {
+      const { meta } = state.machine;
+      state.machine.decline();
+      rxReply(state, { type: 'decline', reason: 'size' });
+      log(`Declined ${meta.name} (${mb(meta.size)} MB): not enough free space in this browser's storage. ` +
+        'Free some space, or use a browser that can save straight to a file you choose.', 'err');
+      endRx(state);
     }
 
     function declineForSize(state) {
@@ -2102,7 +3142,10 @@
       box.className = 'box offer';
       const text = document.createElement('div');
       text.className = 'offer-text';
-      text.textContent = `INCOMING FILE: ${meta.name} (${mb(meta.size)} MB, ${mode})`;
+      // The extension on its own: it decides what opening the file will do.
+      const ext = FileNames.extension(meta.name);
+      const kind = ext ? `type .${ext.toUpperCase()}` : 'no file extension';
+      text.textContent = `INCOMING FILE: ${meta.name} (${kind}, ${mb(meta.size)} MB, ${mode})`;
       const row = document.createElement('div');
       row.className = 'row';
       const acceptBtn = document.createElement('button');
@@ -2115,9 +3158,17 @@
       declineBtn.onclick = () => declineRx(state);
       row.append(acceptBtn, declineBtn);
       box.append(text, row);
+      // Read out as one unit when it takes focus; Tab then reaches Accept.
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', 'Incoming file offer');
+      box.tabIndex = -1;
       dropzone.after(box);
       state.offerEl = box;
       log(`Incoming offer: ${meta.name} (${mb(meta.size)} MB). Accept or decline below.`);
+      notifyBackground('A file is being offered');
+      // Not while the user is typing somewhere: the log line announces it.
+      const active = document.activeElement;
+      if (!active || !['INPUT', 'TEXTAREA'].includes(active.tagName)) box.focus();
     }
 
     // Chooses where the file goes: the save picker (opened by this click), else OPFS,
@@ -2145,6 +3196,14 @@
           await discardStorage(state);
           return;
         }
+        if (state.saveMode === 'opfs') {
+          const room = await opfsHasRoom(meta.size);
+          if (rx !== state) return;
+          if (!room) {
+            declineForSpace(state);
+            return;
+          }
+        }
       }
 
       if (!state.writable && meta.size > RAM_MODE_MAX_BYTES) {
@@ -2156,6 +3215,7 @@
       if (state.offerEl) state.offerEl.remove();
       state.offerEl = null;
       rxReply(state, { type: 'accept' });
+      updateWakeLock();
       rxLabel.textContent = `RECEIVING: ${meta.name}`;
       rxProgressEl.value = 0;
       rxPanel.hidden = false;
@@ -2185,6 +3245,8 @@
       if (ack !== null) rxReply(state, { type: 'ack', seq: ack });
       const { meta } = state.machine;
       rxProgressEl.value = meta.size > 0 ? (state.machine.bytes / meta.size) * 100 : 100;
+      if (!state.meter) state.meter = new RateMeter();
+      showStats(rxStatsEl, state.meter, state.machine.bytes, meta.size, state.machine.bytes === meta.size);
     }
 
     async function onIncomingDone(state, seq, ctrl) {
@@ -2217,13 +3279,12 @@
         a.download = meta.name;
         a.click();
 
-        // The download keeps its own copy; the OPFS temp file is removed after a minute.
-        const { opfsRoot, opfsName } = state;
+        // The browser may still be reading the OPFS temp file while it saves the
+        // download, which can take long for a big file. So it is not removed on a
+        // timer: a later page load removes it (cleanupStaleOpfs).
+        if (state.opfsName) markTempFinished(state.opfsName);
         state.opfsRoot = state.opfsName = null;
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-          if (opfsRoot && opfsName) opfsRoot.removeEntry(opfsName).catch(() => {});
-        }, 60_000);
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
       }
 
       state.machine.complete();
@@ -2292,7 +3353,9 @@
         throw new FrameError('dropped', 'Frame of an ended transfer');
       }
       if (type === FRAME_TYPE_DATA || seq !== 0) {
-        const allowed = rxActive || (txActive && type === FRAME_TYPE_CTRL);
+        const chatActive = type === FRAME_TYPE_CTRL && chatStream && chatStream.session === session &&
+          chatStream.peerId && sameTransferId(transferId, chatStream.peerId);
+        const allowed = rxActive || (txActive && type === FRAME_TYPE_CTRL) || chatActive;
         if (!allowed || handshake !== 'ok') throw new FrameError('rejected', 'Frame from an unknown transfer');
       } else if (seenTransferIds.has(transferIdHex(transferId))) {
         throw new FrameError('rejected', 'Replayed transfer');
@@ -2301,7 +3364,7 @@
     }
 
     async function handleIncomingFrame(buffer) {
-      if (peerRole === null || handshake === 'mismatch' || handshake === 'outdated') return;
+      if (peerRole === null || handshakeFailed()) return;
 
       let frame;
       try {
@@ -2348,7 +3411,7 @@
         if (frame.seq === 0) {
           rememberTransferId(frame.transferId);
           if (ctrl.type === 'hello-ack') {
-            acceptHelloAck();
+            acceptHelloAck(ctrl);
             return;
           }
           if (handshake !== 'ok') throw new ProtocolError('integrity', 'Control frame before the session is confirmed');
@@ -2356,7 +3419,15 @@
             await onIncomingMeta(frame.transferId, ctrl);
             return;
           }
+          if (ctrl.type === 'chat' || ctrl.type === 'chat-ack') {
+            onChatFrame(frame.transferId, frame.seq, ctrl);
+            return;
+          }
           throw new ProtocolError('integrity', 'Unexpected control frame');
+        }
+        if (chatStream && chatStream.peerId && sameTransferId(frame.transferId, chatStream.peerId)) {
+          onChatFrame(frame.transferId, frame.seq, ctrl);
+          return;
         }
 
         const state = rx;
@@ -2462,13 +3533,15 @@
 
       const hideIp = document.getElementById('hideIpToggle').checked;
       if (hideIp && !relayEnabled) {
-        log('IP masking blocked: requires an active Pro TURN token.', 'err');
-        setDropEnabled(false, 'PRO TOKEN REQUIRED TO HIDE IP');
-        updateStatusBadges('closed');
+        // No TURN without Pro: the WebSocket relay keeps our address from the peer too.
+        log('Hide my IP without a Pro token: using the encrypted WebSocket relay instead of TURN ' +
+          '(50 MB per room; Pro raises it to 500 MB and unlocks TURN).');
+        activateWsFallback(true);
         return;
       }
 
       cleanupPeer();
+      pcHidesIp = hideIp;
       pc = new RTCPeerConnection({
         ...iceConfig,
         iceTransportPolicy: hideIp ? 'relay' : 'all',
@@ -2523,9 +3596,61 @@
       }
     }
 
+    // ---- Several files: sent one after another, each offered and accepted on its own ----
+    const SEND_QUEUE_MAX = 100;
+    const sendQueue = [];
+    let pumping = false;
+
+    function queueFiles(files) {
+      const room = SEND_QUEUE_MAX - sendQueue.length;
+      if (files.length > room) {
+        log(`Only ${SEND_QUEUE_MAX} files can wait to be sent; ${files.length - Math.max(0, room)} were not added.`, 'err');
+      }
+      sendQueue.push(...files.slice(0, Math.max(0, room)));
+      if (sendQueue.length > 1) log(`${sendQueue.length} files queued; each is offered to the peer in turn.`);
+      pumpSendQueue();
+    }
+
+    function clearSendQueue(why) {
+      if (!sendQueue.length) return;
+      log(`${sendQueue.length} queued file(s) not sent: ${why}.`, 'err');
+      sendQueue.length = 0;
+    }
+
+    async function pumpSendQueue() {
+      if (pumping) return;
+      pumping = true;
+      updateWakeLock();
+      try {
+        while (sendQueue.length) {
+          const file = sendQueue.shift();
+          const outcome = await sendFile(file);
+          // Declined, too large or unconfirmed: the next file may still go. A
+          // cancel, an abort or a lost connection stops the rest.
+          if (outcome === 'aborted' || outcome === 'interrupted' || outcome === 'unavailable') {
+            clearSendQueue('the transfer stopped');
+          }
+        }
+      } finally {
+        pumping = false;
+        updateWakeLock();
+      }
+    }
+
+    function queueSuffix() {
+      return sendQueue.length ? ` (${sendQueue.length} more queued)` : '';
+    }
+
+    // Chunks read from disk per call (64 chunks), and frames encrypted ahead of
+    // the one being sent. The frames are the same as one-by-one sending.
+    const READ_BLOCK_CHUNKS = 64;
+    const ENCRYPT_AHEAD = 8;
+
+    // Returns 'delivered' | 'unconfirmed' | 'declined' | 'blocked' | 'aborted'
+    // | 'interrupted' | 'unavailable'.
     async function sendFile(file) {
       const ch = getActiveChannel();
-      if (!isChannelOpen(ch) || tx || handshake !== 'ok' || !session) return;
+      if (!isChannelOpen(ch) || tx || handshake !== 'ok' || !session) return 'unavailable';
       const chunkCount = Math.ceil(file.size / CHUNK_SIZE);
 
       // The relay cap is per room and counts both directions, so check what is left.
@@ -2539,12 +3664,15 @@
           (relayEnabled ? '' : ' Uncheck "Force WebSocket relay" for direct P2P, which has no relay cap, or activate a Pro token for a higher cap.'),
           'err'
         );
-        if (!relayEnabled) proModal.classList.add('open');
-        return;
+        if (!relayEnabled && !sendQueue.length) openProModal();
+        return 'blocked';
       }
 
-      setDropEnabled(false, `OFFERING: ${file.name}`);
+      setDropEnabled(false, `OFFERING: ${file.name}${queueSuffix()}`);
       progressEl.value = 0;
+      txStatsEl.textContent = '';
+      const meter = new RateMeter();
+      let outcome = 'aborted';
 
       const state = {
         transferId: crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN)),
@@ -2583,41 +3711,80 @@
         if (win.phase === 'declined') {
           const why = { user: 'declined by the peer', size: 'too large for the peer\'s browser', busy: 'the peer is busy' };
           log(`Not sent: ${file.name} (${why[win.declineReason]}).`, 'err');
-          return;
+          outcome = 'declined';
+          return outcome;
         }
-        if (win.phase !== 'sending') return;
+        if (win.phase !== 'sending') return outcome;
 
-        setDropEnabled(false, `SENDING: ${file.name}`);
+        setDropEnabled(false, `SENDING: ${file.name}${queueSuffix()}`);
         log(`Sending: ${file.name} (${mb(file.size)} MB)`);
+
+        // Data frame i carries seq i + 1 whatever the credit window does, so
+        // frames can be read and encrypted ahead of their turn.
+        const role = myRole;
+        const blockBytes = READ_BLOCK_CHUNKS * CHUNK_SIZE;
+        const blocks = new Map(); // block index -> Promise<Uint8Array>
+        const readBlock = (b) => {
+          if (!blocks.has(b)) {
+            const start = b * blockBytes;
+            const end = Math.min(file.size, start + blockBytes);
+            const p = file.slice(start, end).arrayBuffer().then(
+              (ab) => {
+                if (ab.byteLength !== end - start) throw Object.assign(new Error('changed'), { code: 'changed' });
+                return new Uint8Array(ab);
+              },
+              () => { throw Object.assign(new Error('read'), { code: 'read' }); },
+            );
+            p.catch(() => {});
+            blocks.set(b, p);
+          }
+          return blocks.get(b);
+        };
+        const ahead = new Map(); // chunk index -> Promise<frame>
+        const encryptAhead = (i) => {
+          if (i >= chunkCount || ahead.has(i)) return;
+          const b = Math.floor(i / READ_BLOCK_CHUNKS);
+          const p = readBlock(b).then((block) => {
+            const off = (i - b * READ_BLOCK_CHUNKS) * CHUNK_SIZE;
+            const len = Math.min(CHUNK_SIZE, file.size - i * CHUNK_SIZE);
+            return encodeFrame({
+              type: FRAME_TYPE_DATA, role, transferId: state.transferId, seq: i + 1, payload: block.subarray(off, off + len), key,
+            });
+          });
+          p.catch(() => {});
+          ahead.set(i, p);
+        };
+
         for (let i = 0; i < chunkCount; i++) {
+          for (let j = i; j < i + ENCRYPT_AHEAD; j++) encryptAhead(j);
           await waitTx(state, () => win.phase !== 'sending' || win.canSendData());
-          if (win.phase !== 'sending') return;
+          if (win.phase !== 'sending') return outcome;
           if (!isChannelOpen(ch)) throw new Error('Peer disconnected');
           await waitForBufferDrain(ch);
 
-          const start = i * CHUNK_SIZE;
-          const expected = Math.min(CHUNK_SIZE, file.size - start);
-          let buf;
+          let frame;
           try {
-            buf = new Uint8Array(await file.slice(start, start + expected).arrayBuffer());
-          } catch {
-            abortTx(state, 'disk', `Send aborted: reading ${file.name} failed.`);
-            return;
+            frame = await ahead.get(i);
+          } catch (err) {
+            if (err.code === 'changed') abortTx(state, 'disk', `Send aborted: ${file.name} changed while it was being sent.`);
+            else if (err.code === 'read') abortTx(state, 'disk', `Send aborted: reading ${file.name} failed.`);
+            else throw err;
+            return outcome;
           }
-          if (buf.byteLength !== expected) {
-            abortTx(state, 'disk', `Send aborted: ${file.name} changed while it was being sent.`);
-            return;
-          }
-          if (win.phase !== 'sending') return;
+          ahead.delete(i);
+          // A block is dropped once every chunk of it has been encrypted.
+          if ((i + 1) % READ_BLOCK_CHUNKS === 0) blocks.delete(Math.floor(i / READ_BLOCK_CHUNKS));
+          if (win.phase !== 'sending') return outcome;
 
           const seq = win.nextDataSeq(Date.now());
-          await sendQueued(ch, () => encodeFrame({
-            type: FRAME_TYPE_DATA, role: myRole, transferId: state.transferId, seq, payload: buf, key,
-          }));
-          progressEl.value = file.size > 0 ? ((start + expected) / file.size) * 100 : 100;
+          if (seq !== i + 1) throw new ProtocolError('integrity', 'Data sequence out of step');
+          await sendQueued(ch, () => frame);
+          const sent = Math.min(file.size, (i + 1) * CHUNK_SIZE);
+          progressEl.value = file.size > 0 ? (sent / file.size) * 100 : 100;
+          showStats(txStatsEl, meter, sent, file.size, i + 1 === chunkCount);
         }
 
-        if (win.phase !== 'sending') return;
+        if (win.phase !== 'sending') return outcome;
         await waitForBufferDrain(ch);
         const doneSeq = win.doneSeq(Date.now());
         await sendCtrl(ch, state.transferId, doneSeq, { type: 'done', chunks: chunkCount, size: file.size }, state.keys);
@@ -2627,11 +3794,20 @@
         await waitTx(state, () => win.phase !== 'awaiting-complete');
         if (win.phase === 'delivered') {
           progressEl.value = 100;
+          showStats(txStatsEl, meter, file.size, file.size, true);
           log(`Delivered: ${file.name}`, 'ok');
+          outcome = 'delivered';
+        } else if (win.phase === 'unconfirmed') {
+          outcome = 'unconfirmed';
         }
+        return outcome;
       } catch (err) {
         if (isChannelOpen(ch)) abortTx(state, 'integrity', `Send aborted: ${err.message}`);
-        else abortTx(state, null, `Send interrupted: ${file.name}`);
+        else {
+          abortTx(state, null, `Send interrupted: ${file.name}`);
+          outcome = 'interrupted';
+        }
+        return outcome;
       } finally {
         clearInterval(watchdog);
         markTransferEnded(state.transferId);
@@ -2849,6 +4025,8 @@
           log('Rejoined the room — keeping the direct tunnel.');
           return;
         }
+        // A new pairing, possibly with another peer: its number is not a "change".
+        shownSas = null;
         resetHandshake();
         myRole = msg.initiator ? ROLE_INITIATOR : ROLE_RESPONDER;
         peerRole = msg.initiator ? ROLE_RESPONDER : ROLE_INITIATOR;
@@ -2899,14 +4077,49 @@
         }
         for (const name of stale) await root.removeEntry(name).catch(() => {});
         if (stale.length) log(`Removed ${stale.length} leftover temporary file(s) from an earlier visit.`);
+        const { remove, keep } = planFinishedTemps(readFinishedTemps(), now);
+        for (const name of remove) await root.removeEntry(name).catch(() => {});
+        if (keep.length) storageSet(OPFS_DONE_KEY, JSON.stringify(keep));
+        else storageRemove(OPFS_DONE_KEY);
       } catch {}
+    }
+
+    function readFinishedTemps() {
+      try {
+        return JSON.parse(storageGet(OPFS_DONE_KEY) || '[]');
+      } catch {
+        return [];
+      }
+    }
+    // Without site storage the file stays until the stale-file sweep (a day later).
+    function markTempFinished(name) {
+      const list = readFinishedTemps();
+      const entries = (Array.isArray(list) ? list : []).filter((e) => e && e.name !== name);
+      entries.push({ name, at: Date.now() });
+      storageSet(OPFS_DONE_KEY, JSON.stringify(entries.slice(-OPFS_DONE_MAX)));
     }
 
     if (pageUnsupported) setDropEnabled(false, 'THIS BROWSER CANNOT RUN DARKP2P');
     else connectSignaling();
     cleanupStaleOpfs();
 
+    function submitChat() {
+      const problem = sendChat(chatInput.value);
+      if (problem) {
+        log(problem, 'err');
+        return;
+      }
+      chatInput.value = '';
+    }
+    chatSendBtn.onclick = submitChat;
+    chatInput.onkeydown = (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      submitChat();
+    };
+
     cancelBtn.onclick = () => {
+      clearSendQueue('sending was cancelled');
       if (tx) abortTx(tx, 'user', `Send cancelled: ${tx.name}`);
     };
     cancelRxBtn.onclick = () => {
@@ -2918,19 +4131,72 @@
       else if (!fileInput.disabled) fileInput.click();
     };
     fileInput.onchange = (e) => {
-      if (e.target.files[0]) sendFile(e.target.files[0]);
+      queueFiles([...(e.target.files || [])]);
       fileInput.value = '';
     };
-    dropzone.ondragover = (e) => {
+    dropzone.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
-      if (!fileInput.disabled) dropzone.classList.add('active');
+      dropzone.onclick();
     };
-    dropzone.ondragleave = () => dropzone.classList.remove('active');
-    dropzone.ondrop = (e) => {
+
+    // A file dropped anywhere on the page counts as dropped on the box. Without
+    // this the browser would open it in the tab and end the session.
+    const isFileDrag = (e) => Boolean(e.dataTransfer) && [...(e.dataTransfer.types || [])].includes('Files');
+    window.addEventListener('dragover', (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = fileInput.disabled ? 'none' : 'copy';
+      if (!fileInput.disabled) dropzone.classList.add('active');
+    });
+    window.addEventListener('dragleave', (e) => {
+      // relatedTarget is null when the drag leaves the window.
+      if (!e.relatedTarget) dropzone.classList.remove('active');
+    });
+    window.addEventListener('drop', (e) => {
+      if (!isFileDrag(e)) return;
       e.preventDefault();
       dropzone.classList.remove('active');
-      if (!fileInput.disabled && e.dataTransfer.files[0]) sendFile(e.dataTransfer.files[0]);
-    };
+      const files = [...(e.dataTransfer.files || [])];
+      if (!files.length) return;
+      if (fileInput.disabled) {
+        log('Not sent: files can be sent once the peer\'s key is verified.', 'err');
+        return;
+      }
+      queueFiles(files);
+    });
+
+    // Closing or reloading the tab mid-transfer ends it: ask first.
+    let leavingConfirmed = false;
+    window.addEventListener('beforeunload', (e) => {
+      if (leavingConfirmed || (!tx && !rx)) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
+
+    // A link pasted into the address bar of an open tab only changes the
+    // fragment, which reloads nothing. Join its room by reloading: the page
+    // reads the link on load and removes it from the address bar again.
+    window.addEventListener('hashchange', () => {
+      const next = parseRoomFragment(location.hash.slice(1));
+      const stripHash = () => history.replaceState(null, '', `${location.pathname}${location.search}`);
+      if (!next) {
+        if (location.hash.length > 1) log('That is not a DarkP2P room link; staying in this room.', 'err');
+        stripHash();
+        return;
+      }
+      if (next.roomId.toLowerCase() === roomId.toLowerCase() && sameBytes(next.keyBytes, keyBytes)) {
+        stripHash();
+        return;
+      }
+      if ((tx || rx) && !window.confirm('Opening the new link stops the transfer in progress. Continue?')) {
+        stripHash();
+        log('Stayed in this room; the new link was not opened.');
+        return;
+      }
+      leavingConfirmed = true;
+      location.reload();
+    });
 
     // Payment details injected by the server at boot (checkout on/off and
     // prices, TIP_XMR_ADDRESS, TIP_BTC_ADDRESS). Anything unset stays hidden.

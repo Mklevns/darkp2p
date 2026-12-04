@@ -186,6 +186,35 @@ test('og-image.png is 1200x630 and under 300 KB; icons are served with their typ
   assert.ok(!/<script|style=|<style|href=/.test(body), 'favicon.svg is plain shapes only');
 });
 
+test('the page can be installed: a manifest with its icons, and no service worker', async () => {
+  const res = await get('/');
+  const html = await res.text();
+  assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest" />'));
+  assert.match(res.headers.get('content-security-policy'), /manifest-src 'self'/);
+  // A service worker could keep serving an old (or a malicious) page; there is none.
+  assert.ok(!/serviceWorker/.test(html), 'no service worker');
+
+  const m = await get('/manifest.webmanifest');
+  assert.equal(m.status, 200);
+  assert.equal(m.headers.get('content-type'), 'application/manifest+json');
+  const manifest = JSON.parse(await m.text());
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(manifest.name && manifest.short_name);
+  for (const icon of manifest.icons) {
+    assert.match(icon.src, /^\/[a-z0-9.-]+$/, 'same-origin icons only');
+    const r = await get(icon.src);
+    assert.equal(r.status, 200, icon.src);
+    assert.equal(r.headers.get('content-type'), icon.type, icon.src);
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (icon.type === 'image/png') {
+      assert.equal(`${buf.readUInt32BE(16)}x${buf.readUInt32BE(20)}`, icon.sizes, icon.src);
+    }
+  }
+  assert.deepEqual(manifest.icons.filter((i) => i.type === 'image/png').map((i) => i.sizes), ['192x192', '512x512']);
+});
+
 test('robots.txt allows the site and disallows the API, webhook and health paths', async () => {
   const res = await get('/robots.txt');
   assert.equal(res.status, 200);

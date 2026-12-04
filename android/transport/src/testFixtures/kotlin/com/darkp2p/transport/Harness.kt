@@ -131,6 +131,15 @@ public class WebPage(private val web: WebSide, private val id: String) {
 
     fun clickDropzone() = web.call("clickDropzone", me)
 
+    /** Types [text] in the chat box and sends it. */
+    fun chat(text: String) = web.call("chat", me, "text" to Json.str(text))
+
+    /** The chat lines as shown ("You: …", "Peer: …"), oldest first. */
+    fun chatLines(): List<String> = state().strings("chat")
+
+    /** The receipt states shown next to the page's own messages ("delivered", …). */
+    fun chatStates(): List<String> = state().strings("chatStates")
+
     fun close() = web.call("closePage", me)
 }
 

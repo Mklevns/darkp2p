@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createDecipheriv, hkdfSync } from 'node:crypto';
+import { createDecipheriv, createHash, hkdfSync } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildVectors, serialize, VECTORS_PATH } from './vectors/export.mjs';
@@ -93,6 +93,24 @@ test('vector groups are present and non-trivial', () => {
   }
   assert.ok(committed.transferKeyCache.every((c) => c.hits.length === c.order.length));
   assert.ok(committed.candidates.some((c) => c.exposesIp) && committed.candidates.some((c) => !c.exposesIp));
+});
+
+test('safety-number vectors match node:crypto', () => {
+  assert.ok(committed.sas.length >= 8);
+  const commit = (n) => createHash('sha256').update('darkp2p/v3/sas-commit').update(Buffer.from(n, 'hex')).digest('hex');
+  for (const v of committed.sas) {
+    assert.equal(v.initCommit, commit(v.initSasNonce));
+    assert.equal(v.respCommit, commit(v.respSasNonce));
+    const salt = Buffer.from(v.initNonce + v.respNonce + v.initSasNonce + v.respSasNonce, 'hex');
+    const okm = Buffer.from(hkdfSync('sha256', Buffer.from(v.roomKey, 'hex'), salt, `darkp2p/v3/sas:${v.roomId.toLowerCase()}`, 4));
+    const digits = String(okm.readUInt32BE(0) % 1_000_000).padStart(6, '0');
+    assert.equal(v.number, `${digits.slice(0, 3)} ${digits.slice(3)}`, v.name);
+    const hello = JSON.parse(v.initHello);
+    assert.deepEqual(Object.keys(hello), ['type', 'v', 'nonce', 'caps', 'sasCommit']);
+    assert.equal(Buffer.from(hello.sasCommit, 'base64url').toString('hex'), v.initCommit);
+    assert.equal(Buffer.from(JSON.parse(v.initHelloAck).sasNonce, 'base64url').toString('hex'), v.initSasNonce);
+  }
+  assert.ok(committed.sas.some((v) => v.roomId !== v.roomId.toLowerCase()));
 });
 
 // ---------------------------------------------------------------------------

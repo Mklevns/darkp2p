@@ -117,8 +117,11 @@ for (const [name, extra] of [
       await page.waitForLog(/^Peer key verified, session key confirmed/);
       await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
       assert.deepEqual(errors(page), []);
-      // The page's own hello is unchanged: it offers nothing.
-      assert.deepEqual(Object.keys(peer.pageHello), ['type', 'v', 'nonce']);
+      // The page's own hello offers chat and the safety number (with its
+      // commitment), in the Android app's order; a peer that knows neither ignores them.
+      assert.deepEqual(Object.keys(peer.pageHello), ['type', 'v', 'nonce', 'caps', 'sasCommit']);
+      assert.deepEqual(peer.pageHello.caps, ['chat', 'sas']);
+      assert.match(peer.pageHello.sasCommit, /^[A-Za-z0-9_-]{43}$/);
       // And it confirmed the session derived with our nonce.
       await peer.waitFor(() => peer.frames.some((f) => f.ctrl && f.ctrl.type === 'hello-ack'), 'the page\'s hello-ack');
     });
@@ -143,15 +146,104 @@ test('a file from the page reaches a peer that offered chat', async () => {
   });
 });
 
-// Why the app never sends chat to a peer that did not offer it: the page has
-// no such message. With no file in flight it is refused and logged; the test
-// records that behaviour so a change to it is noticed.
-test('a chat frame sent to the page anyway is refused without ending the session', async () => {
+// Chat (TECHNICAL_DESIGN §1.10): the page speaks it with a peer whose hello
+// offers it, exactly as the Android app does.
+const chatTexts = (page) => page.el('chatLog').children.map((l) => l.children[0].textContent);
+const chatStates = (page) => page.el('chatLog').children.filter((l) => l.chatState).map((l) => l.chatState.textContent);
+const typeChat = (page, text) => {
+  page.el('chatInput').value = text;
+  page.el('chatSendBtn').onclick();
+};
+
+test('chat with a peer that offers it: in order, both ways, with receipts, never in the log', async () => {
+  await withPageAndPeer({ caps: ['chat', 'sas'] }, async ({ page, peer }) => {
+    await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
+    assert.equal(page.el('chatBox').hidden, false);
+    const stream = new Uint8Array(randomBytes(16));
+    await peer.sendCtrl(stream, 0, { type: 'chat', text: 'hi from the app' });
+    await peer.sendCtrl(stream, 1, { type: 'chat', text: 'ünïcødé 文件 😀 <b>not html</b>' });
+    await page.waitFor(() => chatTexts(page).length === 2, 'two messages');
+    assert.deepEqual(chatTexts(page), ['Peer: hi from the app', 'Peer: ünïcødé 文件 😀 <b>not html</b>']);
+    // Each message gets a receipt on the page's own stream, numbered from 0.
+    await peer.waitFor(() => peer.frames.filter((f) => f.ctrl?.type === 'chat-ack').length === 2, 'two receipts');
+    const acks = peer.frames.filter((f) => f.ctrl?.type === 'chat-ack');
+    assert.deepEqual(acks.map((f) => [f.seq, f.ctrl.seq]), [[0, 0], [1, 1]]);
+    assert.ok(Buffer.from(acks[0].transferId).equals(Buffer.from(acks[1].transferId)));
+    assert.ok(!Buffer.from(acks[0].transferId).equals(Buffer.from(stream)), 'its own stream ID');
+
+    typeChat(page, 'hello app');
+    assert.equal(page.el('chatInput').value, '');
+    await peer.waitFor(() => peer.frames.some((f) => f.ctrl?.type === 'chat'), 'the page\'s message');
+    const msg = peer.frames.find((f) => f.ctrl?.type === 'chat');
+    assert.equal(msg.ctrl.text, 'hello app');
+    assert.equal(msg.seq, 2, 'after the two receipts on the same stream');
+    assert.deepEqual(chatStates(page), ['sending']);
+    await peer.sendCtrl(stream, 2, { type: 'chat-ack', seq: 2 });
+    await page.waitFor(() => chatStates(page)[0] === 'delivered', 'the receipt');
+
+    assert.ok(!page.logs.some((l) => /hi from the app|hello app|not html/.test(l.text)), 'chat text stays out of the log');
+    assert.deepEqual(errors(page), []);
+  });
+});
+
+test('chat frames that are replayed, reordered, forged or too long are refused, and a transfer carries on', async () => {
   await withPageAndPeer({ caps: ['chat'] }, async ({ page, peer }) => {
     await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
+    const stream = new Uint8Array(randomBytes(16));
+    // The page sends a file meanwhile.
+    page.chooseFile(fakeFile('during-chat.bin', 40_000));
+    await peer.waitFor(() => peer.frames.some((f) => f.ctrl?.type === 'meta'), 'the offer');
+    const meta = peer.frames.find((f) => f.ctrl?.type === 'meta');
+
+    await peer.sendCtrl(stream, 1, { type: 'chat', text: 'skips 0' });            // not frame 0
+    await peer.sendCtrl(stream, 0, { type: 'chat', text: 'first' });
+    await peer.sendCtrl(stream, 0, { type: 'chat', text: 'replay' });             // seen already
+    await peer.sendCtrl(stream, 2, { type: 'chat', text: 'gap' });                // 1 is missing
+    await peer.sendCtrl(new Uint8Array(randomBytes(16)), 1, { type: 'chat', text: 'other stream' });
+    await peer.sendCtrl(stream, 1, { type: 'chat', text: 'x'.repeat(8 * 1024 + 1) });
+    await peer.sendCtrl(stream, 1, { type: 'chat-ack', seq: 99 });               // nothing was sent
+    await peer.sendCtrl(stream, 1, { type: 'chat', text: 'second' });
+    await page.waitFor(() => chatTexts(page).length === 2, 'the valid messages');
+    assert.deepEqual(chatTexts(page), ['Peer: first', 'Peer: second']);
+
+    await peer.sendCtrl(meta.transferId, 1, { type: 'accept' });
+    await peer.waitFor(() => peer.frames.some((f) => f.ctrl?.type === 'done'), 'done');
+    const data = peer.frames.filter((f) => f.type === F.FRAME_TYPE_DATA);
+    await peer.sendCtrl(meta.transferId, 2, { type: 'ack', seq: data.length, done: true });
+    await peer.sendCtrl(meta.transferId, 3, { type: 'complete' });
+    await page.waitForLog(/^Delivered: during-chat\.bin$/);
+  });
+});
+
+test('the page never sends chat to a peer that did not offer it, and refuses chat from one', async () => {
+  await withPageAndPeer({ caps: ['sas'] }, async ({ page, peer }) => {
+    await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
+    assert.equal(page.el('chatBox').hidden, true);
+    typeChat(page, 'anyone?');
+    assert.ok(page.hasLog(/^Chat is not available right now\.$/));
     await peer.sendCtrl(new Uint8Array(randomBytes(16)), 0, { type: 'chat', text: 'hello?' });
-    await page.waitForLog(/^Decrypt\/receive error: Unexpected control frame$/);
+    await page.waitForLog(/^A chat frame was refused/);
+    await sleep(50);
+    assert.ok(!peer.frames.some((f) => f.ctrl && /^chat/.test(f.ctrl.type)));
     assert.equal(page.dropEnabled, true);
-    assert.ok(!page.logs.some((l) => /hello\?/.test(l.text)));
+    assert.deepEqual(chatTexts(page), []);
+  });
+});
+
+test('chat limits: 8 messages may await a receipt, and the text is at most 8 KiB', async () => {
+  await withPageAndPeer({ caps: ['chat'] }, async ({ page, peer }) => {
+    await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
+    typeChat(page, 'y'.repeat(8 * 1024 + 1));
+    assert.ok(page.hasLog(/^Too long/));
+    typeChat(page, '');
+    assert.ok(page.hasLog(/^Type a message first/));
+    for (let i = 0; i < 8; i++) typeChat(page, `m${i}`);
+    typeChat(page, 'ninth');
+    assert.ok(page.hasLog(/^Wait for the peer to receive the earlier messages/));
+    await peer.waitFor(() => peer.frames.filter((f) => f.ctrl?.type === 'chat').length === 8, 'eight messages');
+    await peer.sendCtrl(new Uint8Array(randomBytes(16)), 0, { type: 'chat-ack', seq: 7 });
+    await page.waitFor(() => chatStates(page).every((t) => t === 'delivered'), 'all delivered');
+    typeChat(page, 'ninth');
+    await peer.waitFor(() => peer.frames.filter((f) => f.ctrl?.type === 'chat').length === 9, 'the ninth');
   });
 });

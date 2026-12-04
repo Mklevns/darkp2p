@@ -308,7 +308,7 @@ public class RoomController(
         private const val FREE_SPACE_MARGIN = 8L * 1024 * 1024
 
         /** Notices that mean "a file arrived" or "a peer is here": worth a notification when the app is not on screen. */
-        public val ATTENTION: Set<Notice> = setOf(Notice.INCOMING_OFFER, Notice.SAVED, Notice.DELIVERED, Notice.KEY_MISMATCH, Notice.PEER_DETECTED)
+        public val ATTENTION: Set<Notice> = setOf(Notice.INCOMING_OFFER, Notice.SAVED, Notice.DELIVERED, Notice.KEY_MISMATCH, Notice.SAFETY_CHECK_FAILED, Notice.PEER_DETECTED)
     }
 }
 

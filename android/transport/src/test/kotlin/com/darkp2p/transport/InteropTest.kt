@@ -1,6 +1,5 @@
 package com.darkp2p.transport
 
-import com.darkp2p.protocol.ChatFailure
 import com.darkp2p.protocol.IpExposure
 import com.darkp2p.protocol.LocalPolicy
 import com.darkp2p.protocol.Notice
@@ -37,7 +36,7 @@ class InteropTest {
                 val ready = app.awaitReady()
                 assertEquals(Transport.WS_RELAY, ready.transport)
                 assertEquals(IpExposure.MASKED, ready.ip)
-                assertFalse(ready.chat) // the page offers no chat
+                assertTrue(ready.chat) // the page offers chat too (PLAN 4.F)
                 page.waitLog("^Peer key verified, session key confirmed")
                 page.waitReady()
 
@@ -293,17 +292,25 @@ class InteropTest {
     }
 
     @Test
-    fun `chat - never sent to the page, and working between two apps over the real server`() = runBlocking<Unit> {
+    fun `chat - between the app and the page, and between two apps, over the real server`() = runBlocking<Unit> {
         WebSide().use { web ->
             val link = web.newLink()
             val page = web.page("p", link)
             page.waitLog("^Connected to signaling broker")
             AppPeer(link).use { app ->
-                assertFalse(app.awaitReady().chat)
-                app.session.post(RoomInput.SendChat(1, "is anyone there?"))
-                app.await("the refusal") { app.chat.isNotEmpty() }
-                assertEquals(ChatEvent.Failed(1, ChatFailure.UNAVAILABLE), app.chat.single())
-                delay(500)
+                assertTrue(app.awaitReady().chat)
+                page.waitReady()
+                // App -> page, with the page's receipt.
+                app.session.post(RoomInput.SendChat(1, "hello page – 文件 😀"))
+                app.await("the page's receipt") { ChatEvent.Delivered(1) in app.chat }
+                // Page -> app, with the app's receipt shown on the page.
+                page.chat("hello app")
+                app.await("the page's message") { app.chat.any { it is ChatEvent.Received } }
+                assertEquals(listOf("hello app"), app.chat.filterIsInstance<ChatEvent.Received>().map { it.text })
+                app.await("the receipt on the page") { page.chatStates() == listOf("delivered") }
+                assertEquals(listOf("Peer: hello page – 文件 😀", "You: hello app"), page.chatLines())
+                // Chat text never reaches the page's log.
+                assertTrue(page.logs().none { "hello" in it })
                 assertEquals(emptyList(), page.errors())
                 // The page stayed a working peer.
                 app.send("f.bin", fileBytes("f", 20_000)); page.accept()

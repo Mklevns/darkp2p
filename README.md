@@ -4,6 +4,8 @@ End-to-end encrypted peer-to-peer file transfer directly in the browser. Files s
 
 Direct transfers have no size cap set by the server. The WebSocket relay is capped per room (50 MB, 500 MB with Pro), and a browser that cannot stream to disk is limited to 512 MB.
 
+In the page: several files can be chosen or dropped at once and are offered one after another (up to 100 waiting); both sides see speed and time left; the share link can be shown as a QR code (drawn by the page itself, no image request); a tab in the background counts new offers and messages in its title and, if the user turns it on, shows a notification that names neither file nor text; and a screen wake lock is held while a file moves.
+
 Live instance: [darkp2p.com](https://darkp2p.com)
 
 ---
@@ -16,6 +18,8 @@ Live instance: [darkp2p.com](https://darkp2p.com)
   https://darkp2p.com/#<32-hex-roomId>:<base64url-256bit-key>
   ```
   Browsers never transmit URL fragments (`#...`) over HTTP or WebSockets. Only `<roomId>` is sent to the signaling server.
+  The page keeps the link out of its own address bar and history: a new room's link is shown only in the share box, and an opened link is removed from the address bar (`history.replaceState`) once read. The tab's `sessionStorage` (`darkp2p_room`) holds the room so a reload or a back/forward return rejoins it; any other visit without a link gets a new room.
+* **Hostile file names:** the name and type a peer announces are cleaned before they are shown or used to save the file (`FileNames`, a port of the Android client's rules): no path separators or reserved characters, no control or bidi/invisible formatting characters, no leading dots, at most 200 UTF-8 bytes with the extension kept, and a type that is not a plain `type/subtype` becomes `application/octet-stream`. The offer shows the extension on its own.
 * **Low-RAM Disk Streaming:** Incoming chunks stream directly to disk: to a file the receiver picks (`showSaveFilePicker`) where supported, otherwise to the browser's Origin Private File System (OPFS), and only as a last resort to an in-memory `Blob` (capped at 512 MB). Multi-gigabyte transfers do not crash browser tabs.
 * **Back-Pressure & Chunking:** Files are sliced into `16,000`-byte chunks (leaving headroom for the 49-byte encryption envelope under the 16 KB cross-browser SCTP limit). Flow control uses `bufferedAmount` (capped at 1 MB) plus an end-to-end credit window: at most 256 unacknowledged chunks in flight.
 * **Privacy-Preserving Rate Limiting:** Connection and message limits use a per-boot random salt to HMAC-hash client IPs in RAM—raw IP addresses are never stored or logged.
@@ -54,6 +58,15 @@ If either side sends a new hello (for example after switching to the WebSocket r
 * A valid hello with no hello-ack within 5 s logs *"Peer did not confirm the session key — both sides reload"*. A hello-ack that arrives later still completes the handshake.
 
 In each of these failure cases file selection stays disabled.
+
+**Safety number (optional extension, `"caps":["sas"]`).** Both the page and the Android app add it; a peer without it ignores the extra fields and simply gets no number.
+1. The hello also carries `caps:["sas"]` and `sasCommit` = `SHA-256("darkp2p/v3/sas-commit" ‖ sasNonce)`, the commitment to a fresh random 32-byte `sasNonce`.
+2. The hello-ack reveals that `sasNonce`, but only once the peer's own commitment has arrived, and each side reveals a given nonce at most once. A revealed nonce that does not match its commitment fails the session with *"Safety check failed"*, which stays until the next pairing.
+3. Both sides then show `HKDF-SHA256(room key, salt = initNonce ‖ respNonce ‖ initSasNonce ‖ respSasNonce, info = "darkp2p/v3/sas:" + lowercase room ID)`: the first 4 bytes, big endian, modulo 10⁶, as `123 456`.
+
+The two people compare the number by voice or over a channel other than the link's. Someone who altered the link in transit and joined both rooms in the middle ends up with two sessions that show different numbers; commit-and-reveal stops them from trying nonces until the numbers match. It does not catch someone who has the real link *and* runs the signaling server: they can join with the real key and pass every frame through, and both sides then see the same number. A session renewed without a fresh hello on one side has no number (*"reload both sides"*). Vectors: the `sas` group of `test/vectors/v3.json`.
+
+**Chat (optional extension, `"caps":["chat"]`).** Short text messages inside the same encrypted session, between any two clients that both offer it (the page and the Android app do). Each side has one stream of CTRL frames per session, numbered from 0; a message is `{"type":"chat","text":…}` (1–8192 UTF-8 bytes) and its receipt is `{"type":"chat-ack","seq":n}`. Only the next number is accepted, at most 8 messages wait for a receipt, and on the relay each frame counts against the room budget. Messages live in the page only: they are not stored and never written to the log. Full rules: `docs/android/TECHNICAL_DESIGN.md` §1.10.
 
 **Transfer.** All frames of one file use one `transferId`. The sender's frames are numbered by `seq`: `meta` (`{type, name, size, mime, chunks: N}`) at `0`, data chunks `1..N`, `done` (`{type, chunks, size}`) at `N+1`, and an `abort` takes the next `seq`. The receiver's replies go under the same `transferId` and its own role, numbered `1, 2, 3, …`. The sender rejects any reply that is not the next number.
 
@@ -109,7 +122,8 @@ coturn binds no port below 1024, but it keeps `NET_BIND_SERVICE` because the ima
 |---|---|
 | `/` | `public/index.html` (the app) |
 | `/how-it-works`, `/security`, `/tor`, `/compare`, `/abuse` | `public/<name>.html`. A trailing slash redirects (301) to the clean URL. |
-| `/og-image.png`, `/favicon.svg`, `/apple-touch-icon.png` | Same names in `public/`. |
+| `/og-image.png`, `/favicon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png` | Same names in `public/`. The PNGs are rendered from the SVGs by `scripts/render-images.mjs`. |
+| `/manifest.webmanifest` | `public/manifest.webmanifest`, so the page can be installed as an app. There is no service worker: every start loads the page from the server, as a tab does, so a cached copy can never outlive a fix. |
 | `/<key>.txt` | The IndexNow key file, `public/<32 hex>.txt`. |
 | `/robots.txt`, `/sitemap.xml` | Generated from `DOMAIN` and the `SITE_PAGES` list in `server.js`. |
 | anything else | `public/404.html` with status 404. |
@@ -125,7 +139,7 @@ coturn binds no port below 1024, but it keeps `NET_BIND_SERVICE` because the ima
 
 * **IP Exposure:** Direct WebRTC P2P connections expose each peer's IP address to the other peer during ICE/NAT traversal. There are three ways to avoid it, and each protects only the peer who uses it:
   * *Force WebSocket relay*, ticked before the peer joins: the browser never starts WebRTC. The relay's size cap applies.
-  * *Hide my IP from peer* (needs a Pro token): the browser offers only TURN routes.
+  * *Hide my IP from peer*: with a Pro token the browser offers only TURN routes; without one the room uses the encrypted WebSocket relay (within the free relay budget).
   * A VPN or Tor Browser: the peer and the server see the VPN's or Tor's address.
 * **What the server sees:** peers' IP addresses (used only for rate limiting, as a salted hash, and never logged), room IDs, join and leave times, the WebRTC setup messages and, in relay mode, the size and timing of encrypted frames. It never has the link secret. A visitor cannot verify what a running server logs.
 * **Accounts and payments:** there are no accounts. A Pro token is bought through a third-party payment processor (NOWPayments), which keeps its own records.
@@ -260,6 +274,7 @@ All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`
 | `RELAY_IDLE_MS` | `360000` | A relay room that relays no frame for this long gives its slot back (1000–3600000). Both peers get `relay-idle`; either can ask for the relay again, and the page does so on a click. Keep it above 5 minutes, the longest the page waits for a peer to accept or confirm a file. |
 | `RELAY_STALL_MS` | `60000` | A relay receiver that stops reading for this long is closed with `relay-stalled` (1000–600000). |
 | `HEARTBEAT_MS` | `30000` | WebSocket ping interval (1000–300000). |
+| `JOIN_TIMEOUT_MS` | `15000` | A WebSocket that has sent no `join` by then is closed with `1008 join-timeout` (1000–120000). Any `join` counts, including one answered with `full` or `invalid-room`. |
 | `SWEEP_MS` | `300000` | Interval of the cleanup sweep and of the stats line (1000–3600000). |
 
 Every `SWEEP_MS` the server logs one counters-only line:
@@ -268,7 +283,22 @@ Every `SWEEP_MS` the server logs one counters-only line:
 [darkp2p] stats conns=N rooms=N relayRooms=N relayMB=N.N rejected429=N stalls=N
 ```
 
-`conns`, `rooms` and `relayRooms` are current values. `relayMB` (relayed binary data), `rejected429` (WebSocket upgrades and `/api/claim` requests refused with 429) and `stalls` (`relay-stalled` closes) count the last interval only.
+`conns`, `rooms` and `relayRooms` are current values. `relayMB` (relayed binary data), `rejected429` (WebSocket upgrades and `/api/claim` requests refused with 429) and `stalls` (`relay-stalled` closes, plus receivers terminated for not reading their signaling queue; see **Signaling limits**) count the last interval only.
+
+### Signaling limits
+
+Offers, answers and candidates are forwarded only within these limits, which real clients stay far below:
+
+| Limit | Value | When exceeded |
+|---|---|---|
+| Control messages per socket | 120 per 10 s | The socket is closed with `1008`. |
+| Offer or answer `sdp` | 32 KB | The sender is closed with `1008 sdp-too-large`. |
+| Offers and answers per socket, per pairing | 20 | The sender is closed with `1008 too-many-sdp`. |
+| Candidate (`candidate`, `sdpMid` and `usernameFragment` together) | 2 KB | The sender is closed with `1008 candidate-too-large`. |
+| Candidates per socket, per pairing | 200 | The sender is closed with `1008 too-many-candidates`. |
+| Data queued for one receiver | 2 MB | Nothing more is sent to it, and it is terminated: it has stopped reading. |
+
+The per-pairing counts start again when a new peer joins.
 
 ---
 
@@ -464,7 +494,7 @@ console.log(`${exp}.${sig}`);
 
 To sell tokens automatically with crypto payments, set `NOWPAYMENTS_API_KEY` and `NOWPAYMENTS_IPN_SECRET`. See **Pro payments and claims** above.
 
-With a Pro token, either peer can tick *Hide my IP from peer*. This forces TURN-only ICE (`iceTransportPolicy: "relay"`), so the other side sees coturn's address instead of yours; without TURN the page refuses rather than fall back to a direct connection. *Force WebSocket relay* skips WebRTC entirely and relays the encrypted frames through the server, within the room's relay budget. Unticking it while on the relay leaves and rejoins the room, so both peers negotiate again and can connect directly (which shows each peer the other's IP).
+Either peer can tick *Hide my IP from peer*. With a Pro token this forces TURN-only ICE (`iceTransportPolicy: "relay"`), so the other side sees coturn's address instead of yours. Without TURN the page uses the WebSocket relay instead, as the Android app does; it never falls back to a direct connection. Changing the box in an open room rejoins it under the new setting (and says so), unless the change makes no difference, such as turning it on while already on the relay. *Force WebSocket relay* skips WebRTC entirely and relays the encrypted frames through the server, within the room's relay budget. Unticking it while on the relay leaves and rejoins the room, so both peers negotiate again and can connect directly (which shows each peer the other's IP).
 
 **Relay limits in practice.** A frame over the room's cap is dropped, not relayed, and both peers get one `relay-limit-exceeded` notice; the socket stays open, and only a sender that goes on for another 8 MB is closed. A room with less than 4 KB of budget left does not start the relay at all and holds no relay slot; the page says the budget is used up instead of attempting a key handshake. The page's reconnect back-off resets only after a signaling connection has stayed up for 10 s.
 

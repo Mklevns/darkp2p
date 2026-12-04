@@ -32,7 +32,7 @@ public class RoomMachine(
     /** In [0, 1): spreads reconnects. */
     private val jitter: () -> Double = { random.nextDouble() },
 ) {
-    private enum class Handshake { IDLE, PENDING, OK, MISMATCH, OUTDATED }
+    private enum class Handshake { IDLE, PENDING, OK, MISMATCH, OUTDATED, SAS_FAILED }
     private enum class Mode { WEBRTC, WS }
     private enum class Blocked { ROOM_FULL, TUNNEL_CLOSED, RELAY_CLOSED }
 
@@ -81,6 +81,16 @@ public class RoomMachine(
     private var peerNonce: ByteArray? = null
     private var session: TransferKeyCache? = null
     private var sessionUnconfirmed = false
+
+    // ---- Safety number (see Sas) ----
+    private var mySasNonce: ByteArray? = null // committed to in our current hello
+    private var mySasRevealed = false // each nonce is revealed at most once
+    private var peerSasCommit: ByteArray? = null // from the peer's current hello
+    private var sessionSasNonce: ByteArray? = null // our nonce revealed for the current session
+    private var sessionPeerSasCommit: ByteArray? = null
+    private var sessionPeerOffersSas = false
+    private var safetyNumber: SafetyNumber? = null
+    private var shownSas: String? = null // last number shown to this pairing
 
     // ---- Chat (only when both peers offered it in this session's hellos) ----
     private var offeredChat = false // what our current hello said
@@ -216,6 +226,7 @@ public class RoomMachine(
             fatal?.let { return RoomState.Fatal(it) }
             if (handshake == Handshake.MISMATCH) return RoomState.KeyMismatch
             if (handshake == Handshake.OUTDATED) return RoomState.PeerOutdated
+            if (handshake == Handshake.SAS_FAILED) return RoomState.SafetyCheckFailed
             if (relayExhausted) {
                 return RoomState.RelayExhausted(relayBudget?.cap, canTryDirect = policy.webRtcAvailable, proWouldRaise = !turnEnabled)
             }
@@ -243,6 +254,7 @@ public class RoomMachine(
                     transport, ip, relayBudget?.cap.takeIf { onRelay }, relayBudget?.remaining.takeIf { onRelay },
                     peerSignalingAway = peerAway, hideIpViaRelay = hideIpViaRelay && onRelay, chat = chatEnabled(),
                     relayedOnSameNetwork = transport != Transport.DIRECT && localReflexive.any { it in remoteReflexive },
+                    safetyNumber = safetyNumber,
                 )
             }
             if (handshake == Handshake.PENDING) return RoomState.Verifying(transport, sessionUnconfirmed)
@@ -339,6 +351,10 @@ public class RoomMachine(
         peerNonce = null
         session = null
         peerCaps = emptySet()
+        mySasNonce = null
+        mySasRevealed = false
+        peerSasCommit = null
+        clearSessionSas()
         resetChat()
         sessionUnconfirmed = false
         cancel(TimerId.RELAY_RETRY)
@@ -349,22 +365,37 @@ public class RoomMachine(
     }
 
     // A failed key check stays until the next pairing.
-    private fun handshakeFailed(): Boolean = handshake == Handshake.MISMATCH || handshake == Handshake.OUTDATED
+    private fun handshakeFailed(): Boolean =
+        handshake == Handshake.MISMATCH || handshake == Handshake.OUTDATED || handshake == Handshake.SAS_FAILED
 
     private fun failHandshake(kind: Handshake) {
         cancel(TimerId.HELLO)
         if (handshake == kind) return
         handshake = kind
         abortAllTransfersLocally()
-        notify(if (kind == Handshake.MISMATCH) Notice.KEY_MISMATCH else Notice.PEER_OUTDATED)
+        notify(
+            when (kind) {
+                Handshake.MISMATCH -> Notice.KEY_MISMATCH
+                Handshake.SAS_FAILED -> Notice.SAFETY_CHECK_FAILED
+                else -> Notice.PEER_OUTDATED
+            },
+        )
     }
 
-    private fun sendHello(channel: ChannelRef?, nonce: ByteArray) {
+    private fun sendHello(channel: ChannelRef?, nonce: ByteArray, sasNonce: ByteArray) {
         val id = TransferId(randomBytes(WireConstants.TRANSFER_ID_LEN))
-        // The page reads only `v` and `nonce`; `caps` is for a peer that knows it.
+        // A peer reads only the capabilities it knows: the page offers and reads `sas` alone.
         offeredChat = policy.chat
-        val caps = if (offeredChat) listOf(Capabilities.CHAT) else emptyList()
-        sendFrame(channel, FrameType.HELLO, id, 0, Ctrl.hello(nonce, caps).toByteArray(Charsets.UTF_8), FrameKeys.hello(roomKey, id))
+        val caps = if (offeredChat) listOf(Capabilities.CHAT, Capabilities.SAS) else listOf(Capabilities.SAS)
+        val hello = Ctrl.hello(nonce, caps, Sas.commit(sasNonce))
+        sendFrame(channel, FrameType.HELLO, id, 0, hello.toByteArray(Charsets.UTF_8), FrameKeys.hello(roomKey, id))
+    }
+
+    private fun clearSessionSas() {
+        sessionSasNonce = null
+        sessionPeerSasCommit = null
+        sessionPeerOffersSas = false
+        safetyNumber = null
     }
 
     // Derives the session once both nonces are known and confirms it to the peer.
@@ -375,8 +406,20 @@ public class RoomMachine(
         val nonces = if (role == Role.INITIATOR) SessionNonces(mine, theirs) else SessionNonces(theirs, mine)
         val keys = TransferKeyCache(roomKey, nonces)
         session = keys
+        clearSessionSas()
+        sessionPeerOffersSas = peerSasCommit != null
+        // Reveal our SAS nonce only to a peer that committed to its own in this
+        // session's hello, and only once.
+        val sasNonce = mySasNonce
+        var reveal: ByteArray? = null
+        if (peerSasCommit != null && sasNonce != null && !mySasRevealed) {
+            mySasRevealed = true
+            reveal = sasNonce
+            sessionSasNonce = sasNonce
+            sessionPeerSasCommit = peerSasCommit
+        }
         val channel = activeChannel()
-        if (isOpen(channel)) sendCtrl(channel, TransferId(randomBytes(WireConstants.TRANSFER_ID_LEN)), 0, Ctrl.helloAck(), keys)
+        if (isOpen(channel)) sendCtrl(channel, TransferId(randomBytes(WireConstants.TRANSFER_ID_LEN)), 0, Ctrl.helloAck(reveal), keys)
     }
 
     // A session change ends any transfer of the old session.
@@ -397,9 +440,13 @@ public class RoomMachine(
     private fun startHandshake(channel: ChannelRef?) {
         val nonce = randomBytes(WireConstants.SESSION_NONCE_LEN)
         myNonce = nonce
+        val sasNonce = randomBytes(Sas.NONCE_LEN)
+        mySasNonce = sasNonce
+        mySasRevealed = false
         session = null
+        clearSessionSas()
         resetChat()
-        sendHello(channel, nonce)
+        sendHello(channel, nonce, sasNonce)
         if (handshakeFailed()) return
         endTransfersForNewSession()
         enterPending()
@@ -417,19 +464,53 @@ public class RoomMachine(
         endTransfersForNewSession()
         peerNonce = nonce
         session = null
+        clearSessionSas()
         peerCaps = hello.caps
+        peerSasCommit = hello.sasCommit?.takeIf { Capabilities.SAS in hello.caps }?.let(Base64Url::decode)?.takeIf { it.size == Sas.COMMIT_LEN }
         resetChat()
         if (handshake == Handshake.OK || handshake == Handshake.PENDING) enterPending()
         updateSession()
     }
 
     // The peer derived the same session key (its hello-ack decrypted under it).
-    private fun acceptHelloAck() {
+    private fun acceptHelloAck(ack: Ctrl.HelloAck) {
         if (handshake != Handshake.PENDING) return
         cancel(TimerId.HELLO)
         handshake = Handshake.OK
         sessionUnconfirmed = false
         notify(Notice.KEY_VERIFIED)
+        showSafetyNumber(ack)
+    }
+
+    private fun showSafetyNumber(ack: Ctrl.HelloAck) {
+        if (!sessionPeerOffersSas) {
+            safetyNumber = SafetyNumber.PeerTooOld
+            notify(Notice.SAFETY_NUMBER_PEER_TOO_OLD)
+            return
+        }
+        val mine = sessionSasNonce
+        val peerCommit = sessionPeerSasCommit
+        val theirs = ack.sasNonce?.let(Base64Url::decode)
+        if (mine == null || peerCommit == null || theirs == null) {
+            // A session renewed without a new hello on one side: that side's SAS
+            // nonce was already revealed, so this session has no number.
+            safetyNumber = SafetyNumber.Renewed
+            notify(Notice.SAFETY_NUMBER_RENEWED)
+            return
+        }
+        if (!Sas.opens(peerCommit, theirs)) {
+            failHandshake(Handshake.SAS_FAILED)
+            return
+        }
+        val init = myNonce ?: return
+        val resp = peerNonce ?: return
+        val initiator = myRole == Role.INITIATOR
+        val nonces = if (initiator) SessionNonces(init, resp) else SessionNonces(resp, init)
+        val number = Sas.number(roomKey, roomId, nonces, if (initiator) mine else theirs, if (initiator) theirs else mine)
+        safetyNumber = SafetyNumber.Shown(number)
+        val previous = shownSas
+        shownSas = number
+        notify(if (previous != null && previous != number) Notice.SAFETY_NUMBER_CHANGED else Notice.SAFETY_NUMBER, number)
     }
 
     // ------------------------------------------------------------------
@@ -822,6 +903,7 @@ public class RoomMachine(
                     return
                 }
                 resetHandshake()
+                shownSas = null // a new pairing: the next number is not a change
                 myRole = if (msg.initiator) Role.INITIATOR else Role.RESPONDER
                 peerRole = myRole?.peer
                 turnEnabled = msg.turnEnabled
@@ -1103,8 +1185,8 @@ public class RoomMachine(
             val ctrl = Ctrl.decode(frame.payload)
             if (frame.seq == 0L) {
                 rememberTransferId(frame.transferId)
-                if (ctrl == Ctrl.HelloAck) {
-                    acceptHelloAck()
+                if (ctrl is Ctrl.HelloAck) {
+                    acceptHelloAck(ctrl)
                     return
                 }
                 if (handshake != Handshake.OK) throw ProtocolError(AbortReason.INTEGRITY, "Control frame before the session is confirmed")

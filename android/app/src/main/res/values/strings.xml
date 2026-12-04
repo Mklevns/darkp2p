@@ -93,6 +93,7 @@
     <string name="state_relay_exhausted">This room\'s relay allowance is used up. Open a new room for the next transfer.</string>
     <string name="state_relay_exhausted_direct">This room\'s relay allowance is used up. Open a new room, or turn off the relay option to connect directly.</string>
     <string name="state_key_mismatch">Key mismatch. The link was altered: do not send anything, and share a new link.</string>
+    <string name="state_safety_check_failed">Safety check failed: the other side broke its commitment. Do not trust this connection; share a new link.</string>
     <string name="state_peer_outdated">The other device runs an outdated version. Both sides should update or reload.</string>
     <string name="state_room_full">This room already has two devices. Open a new room.</string>
     <string name="state_fatal_origin">This server does not accept the app. Check the link.</string>
@@ -117,6 +118,13 @@
     <string name="notice_key_verified">Key verified</string>
     <string name="notice_peer_left">The other device left</string>
     <string name="notice_session_renewed">The connection was renewed; transfers in progress were stopped</string>
+    <string name="notice_safety_number">Safety number %1$s. Compare it with the other person by voice or another channel than the link\'s. If the numbers differ, someone altered the link: stop and share a new one.</string>
+    <string name="notice_safety_number_changed">New session: the safety number is now %1$s. Compare it again.</string>
+    <string name="notice_safety_number_peer_too_old">No safety number: the other side\'s app or page does not offer one yet</string>
+    <string name="notice_safety_number_renewed">No safety number for this session (it was renewed). Leave and rejoin on both sides to get one.</string>
+    <string name="room_safety_number">Safety number: %1$s</string>
+    <string name="room_safety_number_peer_too_old">Safety number: the other side\'s app is too old</string>
+    <string name="room_safety_number_renewed">Safety number: rejoin on both sides</string>
     <string name="notice_open_failed">Could not open %1$s</string>
 
     <!-- Chat -->

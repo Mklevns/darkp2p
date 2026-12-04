@@ -59,6 +59,8 @@ public class RoomKey(bytes: ByteArray) : AutoCloseable {
 
     internal fun derive(salt: ByteArray, info: ByteArray): AeadKey = AeadKey(Hkdf.sha256(ikm, salt, info, 32))
 
+    internal fun deriveBytes(salt: ByteArray, info: ByteArray, length: Int): ByteArray = Hkdf.sha256(ikm, salt, info, length)
+
     /** The key for the share link. */
     public fun toBase64Url(): String = Base64Url.encode(ikm)
 

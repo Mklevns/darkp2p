@@ -33,7 +33,8 @@ const SOURCE = inlineScript();
 
 // Names the script reads as globals and the harness replaces.
 const GLOBALS = ['document', 'window', 'location', 'history', 'localStorage', 'navigator', 'WebSocket',
-  'RTCPeerConnection', 'URL', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'crypto'];
+  'RTCPeerConnection', 'URL', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'crypto',
+  'sessionStorage', 'performance'];
 // eslint-disable-next-line no-new-func
 const runScript = new Function(...GLOBALS, SOURCE);
 
@@ -75,6 +76,8 @@ class FakeElement {
     this.style = {};
     this.scrollTop = 0;
     this.scrollHeight = 0;
+    this.tabIndex = 0;
+    this.attributes = new Map();
     const classes = new Set();
     this.classList = {
       add: (c) => classes.add(c),
@@ -85,6 +88,17 @@ class FakeElement {
         if (want) classes.add(c); else classes.delete(c);
         return want;
       },
+    };
+  }
+
+  // A 2D context that records what was painted: fillRect calls and their colour.
+  getContext(kind) {
+    if (kind !== '2d') return null;
+    this.painted = [];
+    const painted = this.painted;
+    return {
+      fillStyle: '#000000',
+      fillRect(x, y, w, h) { painted.push({ x, y, w, h, color: this.fillStyle }); },
     };
   }
 
@@ -135,6 +149,9 @@ class FakeElement {
     return out;
   }
 
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  focus() { this.#page.activeElement = this; }
   querySelector() { return null; }
   closest() { return null; }
   click() {}
@@ -246,9 +263,13 @@ export function createFakeRtcNet() {
 // location.hash and location.href keep their old value after the page assigns
 // location.hash (until page.settleLocation()), as a browser may. `noSubtle`
 // and `noWebSocket` take crypto.subtle and WebSocket away, as a browser does
-// on an insecure origin or with the API switched off.
+// on an insecure origin or with the API switched off. `session` is the tab's
+// sessionStorage (a Map, shared between loads to model a reload), and
+// `navigationType` what Navigation Timing reports ('navigate', 'reload',
+// 'back_forward'). `navigator` stands in for the browser's (clipboard, share).
 export function loadPage({ port, hash = '', search = '', lazyLocation = false, forceWsRelay = false,
-  hideIp = false, rtc = null, storage = {}, noSubtle = false, noWebSocket = false }) {
+  hideIp = false, rtc = null, storage = {}, noSubtle = false, noWebSocket = false,
+  session = new Map(), navigationType = 'navigate', navigator = {}, blockStorage = false, Notification = undefined }) {
   const page = {
     logs: [],        // { text, cls } in order
     events: [],      // log lines, drop enable/disable and label changes, in order
@@ -275,6 +296,10 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   el('dropLabel').textContent = 'WAITING FOR PEER HANDSHAKE...';
   el('forceWsRelay').checked = forceWsRelay;
   el('hideIpToggle').checked = hideIp;
+  // Hidden in the HTML until the page shows them.
+  el('shareBtn').hidden = true;
+  el('clearClipBtn').hidden = true;
+  el('sasBadge').hidden = true;
   page.events.length = 0;
 
   const document = {
@@ -286,7 +311,22 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     },
     querySelector: (sel) => el(`query:${sel}`),
     querySelectorAll: () => [],
-    addEventListener() {},
+    addEventListener: (type, fn) => page.documentListeners.set(type, fn),
+    get activeElement() { return page.activeElement; },
+    get hidden() { return page.hidden; },
+    get visibilityState() { return page.hidden ? 'hidden' : 'visible'; },
+    title: 'DarkP2P',
+  };
+  page.activeElement = null;
+  page.document = document;
+  // What the page registered on document ('keydown', 'visibilitychange').
+  page.documentListeners = new Map();
+  // The tab in the background or not; fires visibilitychange like a browser.
+  page.hidden = false;
+  page.setHidden = (hidden) => {
+    page.hidden = hidden;
+    const fn = page.documentListeners.get('visibilitychange');
+    if (fn) fn({ type: 'visibilitychange' });
   };
 
   let currentHash = hash;
@@ -307,6 +347,13 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     },
     get href() { return `${this.origin}${this.pathname}${currentSearch}${currentHash}`; },
     assign() {},
+    reload() { page.reloads += 1; },
+  };
+  page.reloads = 0;
+  // A link pasted into the address bar: the fragment changes, then 'hashchange'.
+  page.pasteHash = (h) => {
+    currentHash = h;
+    page.windowListeners.get('hashchange')?.({});
   };
   page.hashAssignments = [];
   page.historyCalls = [];
@@ -324,8 +371,20 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
       else currentHash = u.hash;
     },
   };
+  page.session = session;
+  const sessionStorage = {
+    getItem: (k) => (session.has(k) ? session.get(k) : null),
+    setItem: (k, v) => { session.set(k, String(v)); },
+    removeItem: (k) => { session.delete(k); },
+  };
+  const performance = {
+    getEntriesByType: (type) => (type === 'navigation' ? [{ type: navigationType }] : []),
+  };
   const store = new Map(Object.entries(storage));
-  const localStorage = {
+  page.localStore = store;
+  // blockStorage: as a browser that refuses site storage (every call throws).
+  const blocked = () => { throw new Error('SecurityError'); };
+  const localStorage = blockStorage ? { getItem: blocked, setItem: blocked, removeItem: blocked } : {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => { store.set(k, String(v)); },
     removeItem: (k) => { store.delete(k); },
@@ -393,16 +452,24 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   const RTC = rtc ? rtc.makeClass(page) : undefined;
   // What the page registered on window ('error', 'unhandledrejection').
   page.windowListeners = new Map();
-  const window = { addEventListener: (type, fn) => page.windowListeners.set(type, fn) };
+  // window.confirm answers page.confirmAnswer (default yes) and records the question.
+  page.confirms = [];
+  page.confirmAnswer = true;
+  const window = {
+    addEventListener: (type, fn) => page.windowListeners.set(type, fn),
+    confirm: (msg) => { page.confirms.push(msg); return page.confirmAnswer; },
+    focus: () => { page.windowFocused = (page.windowFocused || 0) + 1; },
+    Notification,
+  };
   const pageCrypto = noSubtle
     ? { getRandomValues: (a) => globalThis.crypto.getRandomValues(a) }
     : globalThis.crypto;
   runScript(
-    document, window, location, history, localStorage, {}, noWebSocket ? undefined : PageWebSocket, RTC, PageURL,
+    document, window, location, history, localStorage, navigator, noWebSocket ? undefined : PageWebSocket, RTC, PageURL,
     async () => { throw new Error('no fetch in the page harness'); },
     (fn, ms = 0, ...args) => addTimer('timeout', fn, ms, args), dropTimer,
     (fn, ms = 0, ...args) => addTimer('interval', fn, ms, args), dropTimer,
-    pageCrypto,
+    pageCrypto, sessionStorage, performance,
   );
 
   page.logTexts = () => page.logs.map((l) => l.text);
@@ -427,6 +494,17 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   page.setForceWsRelay = (checked) => {
     el('forceWsRelay').checked = checked;
     el('forceWsRelay').onchange({ target: el('forceWsRelay') });
+  };
+  page.setHideIp = (checked) => {
+    el('hideIpToggle').checked = checked;
+    el('hideIpToggle').onchange({ target: el('hideIpToggle') });
+  };
+  // A drag event as the window sees it. `types` 'Files' for a file drag.
+  page.windowEvent = (type, { files = [], types = files.length ? ['Files'] : [], relatedTarget = null } = {}) => {
+    const e = { prevented: false, relatedTarget, dataTransfer: { types, files, dropEffect: '' }, returnValue: undefined };
+    e.preventDefault = () => { e.prevented = true; };
+    page.windowListeners.get(type)?.(e);
+    return e;
   };
   page.offerButton = (text) => {
     for (const box of page.inserted) {

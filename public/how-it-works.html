@@ -197,9 +197,9 @@
       <h1>How DarkP2P works</h1>
       <p class="lede">What happens between opening the page and a file arriving in the other browser, and which machine sees what at each step.</p>
       <h2 id="key">1. The key is made in your browser and lives in the URL fragment</h2>
-      <p>When you open the page without a link, your browser generates two random values with the Web Crypto random generator: a 16-byte room ID and a 32-byte (256-bit) secret. Both are written into the part of the address after the <code>#</code>:</p>
+      <p>When you open the page without a link, your browser generates two random values with the Web Crypto random generator: a 16-byte room ID and a 32-byte (256-bit) secret. Both go into the part of the share link after the <code>#</code>:</p>
       <pre>https://darkp2p.com/#&lt;room ID, 32 hex characters&gt;:&lt;secret, base64url&gt;</pre>
-      <p>That address is the share link. Whoever opens it gets the same room ID and the same secret.</p>
+      <p>Whoever opens that link gets the same room ID and the same secret. The page shows the link in its share box and keeps it out of the address bar: a link you open is removed from the address bar as soon as the page has read it. So the secret is not left in the tab's address or its back/forward history. The tab keeps the room in its session storage, so a reload rejoins the same room; a new visit without a link starts a new one.</p>
       <p>The part of a URL after <code>#</code> is called the fragment. Browsers use it locally and leave it out of the requests they send, so it is not in the HTTP request for the page and not in the WebSocket handshake. The page then sends the room ID to the server on purpose, so the server can pair the two browsers. It never sends the secret.</p>
       <p>The secret is not used directly. Each file gets its own AES-256-GCM key, derived with HKDF-SHA256 from the secret, a random ID for that file, and two random values the browsers exchange when they connect.</p>
 
@@ -247,10 +247,10 @@
       <p>Where the received data goes depends on what the receiving browser supports. The page tries these in order:</p>
       <ol>
         <li><strong>A file you choose.</strong> If the browser has a save-file picker, accepting the offer opens it, and chunks are written straight to that file.</li>
-        <li><strong>The Origin Private File System (OPFS).</strong> Otherwise chunks are written to a temporary file in the browser's private storage for this site. When the transfer is complete the file is handed to the browser as a normal download, and the temporary copy is deleted a minute later. Temporary files left behind by a closed or crashed tab are removed on a later visit once they are a day old.</li>
+        <li><strong>The Origin Private File System (OPFS).</strong> Otherwise chunks are written to a temporary file in the browser's private storage for this site. When the transfer is complete the file is handed to the browser as a normal download, and the temporary copy is deleted on a later visit, once it has been finished for an hour (time for the browser to copy a large file out). Temporary files left behind by a closed or crashed tab are removed on a later visit once they are a day old.</li>
         <li><strong>Memory.</strong> If neither is available, chunks are kept in RAM and saved at the end. This mode is limited to 512 MB, and a larger file is declined automatically.</li>
       </ol>
-      <p>The offer shows which mode will be used. The sender never loads the whole file either: it reads one chunk at a time.</p>
+      <p>The offer shows which mode will be used. The sender never loads the whole file either: it reads about 1 MB at a time and encrypts a few chunks ahead of the one being sent.</p>
       <p>The server sets no size limit on direct transfers. In practice the limit is the receiver's free disk space and, for OPFS, the storage the browser allows the site.</p>
 
       <h2 id="turn">6. When TURN is used</h2>
@@ -258,7 +258,7 @@
       <ul>
         <li>Free rooms get a STUN server only. If the direct connection fails, they fall back to the WebSocket relay described above.</li>
         <li>If either peer in a room has a valid Pro token, both peers also get short-lived TURN credentials. WebRTC then uses TURN when it finds no direct route.</li>
-        <li>With a Pro token you can tick <em>Hide my IP from peer</em>. Your browser then offers only TURN routes, so your peer sees the TURN server's address in place of yours. If TURN is not available, the page refuses to connect instead of falling back to a direct connection.</li>
+        <li>You can tick <em>Hide my IP from peer</em>. With a Pro token your browser then offers only TURN routes, so your peer sees the TURN server's address in place of yours. Without one, the page uses the encrypted WebSocket relay instead (50 MB per room). It never falls back to a direct connection.</li>
       </ul>
       <p>The TURN server relays the DTLS-encrypted WebRTC stream, and DarkP2P's AES-256-GCM layer is inside that. It sees addresses and traffic volume, not content. It has no per-room byte cap like the WebSocket relay, only its own bandwidth and session quotas.</p>
 

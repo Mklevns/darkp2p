@@ -141,8 +141,12 @@ internal class FakeServer(var cap: Long = 50L * 1024 * 1024, val minRemaining: L
             return
         }
         relayBytes += bytes.size
-        peer.peer.post(RoomInput.Frame(ChannelRef(ChannelKind.WS_RELAY, peer.socket), bytes))
+        val forwarded = tamper?.invoke(bytes) ?: bytes
+        peer.peer.post(RoomInput.Frame(ChannelRef(ChannelKind.WS_RELAY, peer.socket), forwarded))
     }
+
+    /** Rewrites relayed frames, as a server that has the link could. */
+    var tamper: ((ByteArray) -> ByteArray)? = null
 
     /** RELAY_IDLE_MS passed without a relayed frame. */
     fun expireIdleRelay() {

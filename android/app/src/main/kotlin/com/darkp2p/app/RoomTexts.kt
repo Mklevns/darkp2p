@@ -5,6 +5,7 @@ import com.darkp2p.protocol.IpExposure
 import com.darkp2p.protocol.Notice
 import com.darkp2p.protocol.RoomEvent
 import com.darkp2p.protocol.RoomState
+import com.darkp2p.protocol.SafetyNumber
 import com.darkp2p.protocol.Transport
 
 /** Which words describe a room. Kept apart from the screens so every state provably has some. */
@@ -25,16 +26,25 @@ object RoomTexts {
         is RoomState.RelayExhausted -> if (state.canTryDirect) R.string.state_relay_exhausted_direct else R.string.state_relay_exhausted
         RoomState.KeyMismatch -> R.string.state_key_mismatch
         RoomState.PeerOutdated -> R.string.state_peer_outdated
+        RoomState.SafetyCheckFailed -> R.string.state_safety_check_failed
         RoomState.RoomFull -> R.string.state_room_full
         is RoomState.Fatal -> if (state.reason == FatalReason.ORIGIN_REJECTED) R.string.state_fatal_origin else R.string.state_fatal_room
     }
 
     /** States in which something is wrong and the user should not send. */
     fun isProblem(state: RoomState): Boolean = when (state) {
-        RoomState.KeyMismatch, RoomState.PeerOutdated, RoomState.RoomFull, is RoomState.Fatal, is RoomState.RelayExhausted -> true
+        RoomState.KeyMismatch, RoomState.PeerOutdated, RoomState.SafetyCheckFailed, RoomState.RoomFull, is RoomState.Fatal, is RoomState.RelayExhausted -> true
         is RoomState.Interrupted -> state.canReconnect
         is RoomState.Verifying -> state.unconfirmed
         else -> false
+    }
+
+    /** The safety-number line of a verified room, as (text, takes the digits). */
+    fun safetyNumber(number: SafetyNumber?): Pair<Int, String?>? = when (number) {
+        null -> null
+        is SafetyNumber.Shown -> R.string.room_safety_number to number.digits
+        SafetyNumber.PeerTooOld -> R.string.room_safety_number_peer_too_old to null
+        SafetyNumber.Renewed -> R.string.room_safety_number_renewed to null
     }
 
     fun ip(ip: IpExposure): Int = when (ip) {
@@ -63,6 +73,10 @@ object RoomTexts {
         Notice.KEY_VERIFIED -> R.string.notice_key_verified to false
         Notice.PEER_LEFT -> R.string.notice_peer_left to false
         Notice.SESSION_RENEWED -> R.string.notice_session_renewed to false
+        Notice.SAFETY_NUMBER -> R.string.notice_safety_number to true
+        Notice.SAFETY_NUMBER_CHANGED -> R.string.notice_safety_number_changed to true
+        Notice.SAFETY_NUMBER_PEER_TOO_OLD -> R.string.notice_safety_number_peer_too_old to false
+        Notice.SAFETY_NUMBER_RENEWED -> R.string.notice_safety_number_renewed to false
         else -> null
     }
 

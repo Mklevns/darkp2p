@@ -62,7 +62,7 @@ function loadPage() {
     if (!m) throw new Error(`index.html has no function ${name}`);
     return m[0];
   };
-  return { framing: block[1], link: fn('toBase64Url') + fn('fromBase64Url') + fn('initRoomAndKey') };
+  return { framing: block[1], link: fn('toBase64Url') + fn('fromBase64Url') + fn('parseRoomFragment') };
 }
 
 const PAGE = loadPage();
@@ -74,24 +74,25 @@ function framing(random) {
   return new Function('crypto', `${PAGE.framing}
 return {
   importRoomKey, deriveTransferKey, deriveHelloKey, createTransferKeyCache, encodeFrame, decodeFrame, buildAad,
-  RxStateMachine, TxWindow, RelayBudget, reconnectDelay, candidateExposesIp,
+  RxStateMachine, TxWindow, RelayBudget, reconnectDelay, candidateExposesIp, sasCommit, deriveSafetyNumber,
   FRAME_TYPE_HELLO, FRAME_TYPE_CTRL, FRAME_TYPE_DATA, LEGACY_FRAME_TYPES, ROLE_INITIATOR, ROLE_RESPONDER,
   FRAME_HEADER_LEN, FRAME_OVERHEAD, FRAME_IV_LEN, FRAME_TAG_LEN, TRANSFER_ID_LEN, SESSION_NONCE_LEN, ROOM_KEY_LEN,
   ACK_EVERY, TX_WINDOW, RAM_MODE_MAX_BYTES, ACCEPT_TIMEOUT_MS, ACK_STALL_MS, COMPLETE_TIMEOUT_MS, MAX_FILE_CHUNKS,
   RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_STABLE_MS, RELAY_CTRL_RESERVE, RELAY_MIN_REMAINING,
-  RELAY_BUSY_RETRY_MS, ABORT_REASONS, DECLINE_REASONS,
+  RELAY_BUSY_RETRY_MS, ABORT_REASONS, DECLINE_REASONS, encodeQr,
 };`)(shim);
 }
 
-// The page's link parser on a given fragment. `isNew` means the page ignored
-// the fragment and made a new room.
+// The page's link parser on a given location.hash (initRoomAndKey drops its
+// first character). `isNew` means the page ignored the fragment and made a
+// new room.
 function parseLink(hash) {
-  const random = drbg(`link|${hash}`);
   // eslint-disable-next-line no-new-func
-  return new Function('location', 'crypto', 'btoa', 'atob', `${PAGE.link}
-const r = initRoomAndKey();
-return { roomId: r.roomId, keyBytes: r.keyBytes, isNew: r.isNew === true, fragment: r.roomId + ':' + toBase64Url(r.keyBytes) };`)(
-    { hash }, { getRandomValues: (a) => random.fill(a) }, btoa, atob);
+  return new Function('btoa', 'atob', `${PAGE.link}
+const r = parseRoomFragment(${JSON.stringify(hash.slice(1))});
+if (!r) return { isNew: true };
+return { roomId: r.roomId, keyBytes: r.keyBytes, isNew: false, fragment: r.roomId + ':' + toBase64Url(r.keyBytes) };`)(
+    btoa, atob);
 }
 
 // HKDF output as raw bytes. The page's keys are not extractable, so this
@@ -191,6 +192,38 @@ async function hkdf() {
       initNonce: hex(initNonce), respNonce: hex(respNonce),
       ikm: hex(roomKey), salt: hex(salt), info: hex(INFO_TRANSFER),
       okm: hex(await hkdfBits(roomKey, salt, INFO_TRANSFER)) });
+  }
+  return out;
+}
+
+// The safety-number extension: commitments, the number, and the hello and
+// hello-ack payloads exactly as the page serializes them when both sides
+// offer "sas".
+async function sas() {
+  const F = framing(drbg('unused'));
+  const r = drbg('sas');
+  const out = [];
+  for (let i = 0; i < 8; i++) {
+    const roomKey = r.bytes(32);
+    const room = hex(r.bytes(i === 7 ? 32 : 16));
+    // One room ID in upper case: the number uses the lowercase form.
+    const roomId = i === 3 ? room.toUpperCase() : room;
+    const initNonce = r.bytes(32);
+    const respNonce = r.bytes(32);
+    const initSasNonce = r.bytes(32);
+    const respSasNonce = r.bytes(32);
+    const b64u = (b) => Buffer.from(b).toString('base64url');
+    out.push({
+      name: `safety number ${i}`,
+      roomKey: hex(roomKey), roomId,
+      initNonce: hex(initNonce), respNonce: hex(respNonce),
+      initSasNonce: hex(initSasNonce), respSasNonce: hex(respSasNonce),
+      initCommit: hex(await F.sasCommit(initSasNonce)), respCommit: hex(await F.sasCommit(respSasNonce)),
+      number: await F.deriveSafetyNumber(roomKey, roomId, { initNonce, respNonce, initSasNonce, respSasNonce }),
+      initHello: JSON.stringify({ type: 'hello', v: 3, nonce: b64u(initNonce), caps: ['sas'],
+        sasCommit: b64u(await F.sasCommit(initSasNonce)) }),
+      initHelloAck: JSON.stringify({ type: 'hello-ack', v: 3, sasNonce: b64u(initSasNonce) }),
+    });
   }
   return out;
 }
@@ -746,6 +779,25 @@ async function lru() {
   return out;
 }
 
+// The share-link QR code (level M, byte mode): text, version, mask and the
+// modules as rows of 0 and 1. Sizes sit on the version edges: 14 bytes is the
+// most version 1 holds, 181 the first that needs version 10 (16-bit length).
+function qr(F) {
+  const r = drbg('qr');
+  const printable = (n) => Array.from({ length: n }, () => String.fromCharCode(32 + r.int(95))).join('');
+  const cases = [
+    ['empty', ''],
+    ['share link', `https://darkp2p.com/#${hex(r.bytes(16))}:${Buffer.from(r.bytes(32)).toString('base64url')}`],
+    ['onion share link', `http://${'a'.repeat(56)}.onion/#${hex(r.bytes(16))}:${Buffer.from(r.bytes(32)).toString('base64url')}`],
+    ['utf-8', 'héllo ✓ 漢字 🙂'],
+    ...[14, 15, 106, 107, 122, 123, 180, 181, 287, 288, 412].map((n) => [`${n} bytes`, printable(n)]),
+  ];
+  return cases.map(([name, text]) => {
+    const q = F.encodeQr(text);
+    return { name, text, version: q.version, mask: q.mask, rows: q.modules.map((row) => row.map((m) => (m ? '1' : '0')).join('')) };
+  });
+}
+
 export async function buildVectors() {
   const F = framing(drbg('unused'));
   return {
@@ -765,6 +817,8 @@ export async function buildVectors() {
     reconnectDelay: backoff(F),
     candidates: candidates(F),
     transferKeyCache: await lru(),
+    sas: await sas(),
+    qr: qr(F),
   };
 }
 
