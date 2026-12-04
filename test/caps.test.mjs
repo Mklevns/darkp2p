@@ -117,8 +117,11 @@ for (const [name, extra] of [
       await page.waitForLog(/^Peer key verified, session key confirmed/);
       await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
       assert.deepEqual(errors(page), []);
-      // The page's own hello is unchanged: it offers nothing.
-      assert.deepEqual(Object.keys(peer.pageHello), ['type', 'v', 'nonce']);
+      // The page's own hello offers only the safety number ("sas", with its
+      // commitment), which a peer that does not know it ignores.
+      assert.deepEqual(Object.keys(peer.pageHello), ['type', 'v', 'nonce', 'caps', 'sasCommit']);
+      assert.deepEqual(peer.pageHello.caps, ['sas']);
+      assert.match(peer.pageHello.sasCommit, /^[A-Za-z0-9_-]{43}$/);
       // And it confirmed the session derived with our nonce.
       await peer.waitFor(() => peer.frames.some((f) => f.ctrl && f.ctrl.type === 'hello-ack'), 'the page\'s hello-ack');
     });

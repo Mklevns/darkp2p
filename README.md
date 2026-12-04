@@ -57,6 +57,13 @@ If either side sends a new hello (for example after switching to the WebSocket r
 
 In each of these failure cases file selection stays disabled.
 
+**Safety number (optional extension, `"caps":["sas"]`).** Both the page and the Android app add it; a peer without it ignores the extra fields and simply gets no number.
+1. The hello also carries `caps:["sas"]` and `sasCommit` = `SHA-256("darkp2p/v3/sas-commit" ‖ sasNonce)`, the commitment to a fresh random 32-byte `sasNonce`.
+2. The hello-ack reveals that `sasNonce`, but only once the peer's own commitment has arrived, and each side reveals a given nonce at most once. A revealed nonce that does not match its commitment fails the session with *"Safety check failed"*, which stays until the next pairing.
+3. Both sides then show `HKDF-SHA256(room key, salt = initNonce ‖ respNonce ‖ initSasNonce ‖ respSasNonce, info = "darkp2p/v3/sas:" + lowercase room ID)`: the first 4 bytes, big endian, modulo 10⁶, as `123 456`.
+
+The two people compare the number by voice or over a channel other than the link's. Someone who altered the link in transit and joined both rooms in the middle ends up with two sessions that show different numbers; commit-and-reveal stops them from trying nonces until the numbers match. It does not catch someone who has the real link *and* runs the signaling server: they can join with the real key and pass every frame through, and both sides then see the same number. A session renewed without a fresh hello on one side has no number (*"reload both sides"*). Vectors: the `sas` group of `test/vectors/v3.json`.
+
 **Transfer.** All frames of one file use one `transferId`. The sender's frames are numbered by `seq`: `meta` (`{type, name, size, mime, chunks: N}`) at `0`, data chunks `1..N`, `done` (`{type, chunks, size}`) at `N+1`, and an `abort` takes the next `seq`. The receiver's replies go under the same `transferId` and its own role, numbered `1, 2, 3, …`. The sender rejects any reply that is not the next number.
 
 ```text

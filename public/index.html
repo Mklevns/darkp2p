@@ -229,6 +229,7 @@
     .cancel-btn:hover:not(:disabled) { background: var(--warn); color: #000; }
     .cancel-btn[hidden] { display: none; }
     .row button[hidden] { display: none; }
+    .badge[hidden] { display: none; }
     .rx-panel[hidden] { display: none; }
     .rx-panel progress { margin: 0 0 12px; }
     .rx-panel .cancel-btn { margin: 0; }
@@ -453,6 +454,7 @@
     <div class="status-bar" aria-live="polite">
       <span class="badge" id="modeBadge">TUNNEL: STANDBY</span>
       <span class="badge" id="ipBadge">IP STATUS: WAITING FOR PEER</span>
+      <span class="badge" id="sasBadge" hidden></span>
     </div>
 
     <div class="box">
@@ -617,6 +619,7 @@
     const MSG_KEY_MISMATCH = 'Key mismatch — the link was altered';
     const MSG_PEER_OUTDATED = 'Peer is running an outdated DARKP2P page — both sides reload';
     const MSG_SESSION_UNCONFIRMED = 'Peer did not confirm the session key — both sides reload';
+    const MSG_SAS_FAILED = 'Safety check failed — the peer broke its commitment. Do not trust this connection; open a fresh link';
     // Used only if the server's `ready` carries no relay budget (older server).
     const WS_RELAY_LIMIT_FREE = 50 * 1024 * 1024;
     const WS_RELAY_LIMIT_PRO = 500 * 1024 * 1024;
@@ -626,6 +629,7 @@
 
     const logEl = document.getElementById('log');
     const shareUrlEl = document.getElementById('shareUrl');
+    const sasBadge = document.getElementById('sasBadge');
     const proTokenEl = document.getElementById('proToken');
     const dropzone = document.getElementById('dropzone');
     const dropLabel = document.getElementById('dropLabel');
@@ -1183,6 +1187,64 @@
       return hkdfAesKey(roomKey, salt, HKDF_INFO_TRANSFER);
     }
 
+    // ---- Safety number (an optional extension, offered as "sas" in the hello's caps) ----
+    // Each side commits to a random SAS nonce in its hello (sasCommit) and
+    // reveals it in its hello-ack, which it sends only after the peer's hello
+    // (and so the peer's commitment) has arrived. A party in the middle must
+    // therefore fix its own value before it learns the honest side's, and
+    // cannot search for values that make the two numbers match.
+    const SAS_CAP = 'sas';
+    const SAS_NONCE_LEN = 32;
+    const SAS_COMMIT_PREFIX = asciiBytes('darkp2p/v3/sas-commit');
+    const SAS_INFO_PREFIX = 'darkp2p/v3/sas:';
+
+    function checkSasNonce(nonce) {
+      if (!(nonce instanceof Uint8Array) || nonce.length !== SAS_NONCE_LEN) {
+        throw new FrameError('malformed', 'SAS nonce must be 32 bytes');
+      }
+    }
+
+    // SHA-256("darkp2p/v3/sas-commit" || sasNonce).
+    async function sasCommit(sasNonce) {
+      checkSasNonce(sasNonce);
+      const data = new Uint8Array(SAS_COMMIT_PREFIX.length + SAS_NONCE_LEN);
+      data.set(SAS_COMMIT_PREFIX, 0);
+      data.set(sasNonce, SAS_COMMIT_PREFIX.length);
+      return new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    }
+
+    // Six digits shown as "123 456". HKDF-SHA256 with the room key as input,
+    // salt = initNonce || respNonce || initSasNonce || respSasNonce and
+    // info = "darkp2p/v3/sas:" + lowercase room ID; the first 4 bytes, big
+    // endian, modulo 10^6. The room ID is included so that a link altered only
+    // in its room ID still gives the two people different numbers.
+    async function deriveSafetyNumber(roomKeyBytes, roomId, sas) {
+      if (!(roomKeyBytes instanceof Uint8Array) || roomKeyBytes.length !== ROOM_KEY_LEN) {
+        throw new FrameError('malformed', 'Room key must be 32 bytes');
+      }
+      if (typeof roomId !== 'string' || !/^[a-f0-9]{16,64}$/i.test(roomId)) {
+        throw new FrameError('malformed', 'Invalid room ID');
+      }
+      checkNonce(sas && sas.initNonce);
+      checkNonce(sas.respNonce);
+      checkSasNonce(sas.initSasNonce);
+      checkSasNonce(sas.respSasNonce);
+      const salt = new Uint8Array(2 * SESSION_NONCE_LEN + 2 * SAS_NONCE_LEN);
+      salt.set(sas.initNonce, 0);
+      salt.set(sas.respNonce, SESSION_NONCE_LEN);
+      salt.set(sas.initSasNonce, 2 * SESSION_NONCE_LEN);
+      salt.set(sas.respSasNonce, 2 * SESSION_NONCE_LEN + SAS_NONCE_LEN);
+      const base = await crypto.subtle.importKey('raw', roomKeyBytes, 'HKDF', false, ['deriveBits']);
+      const bits = await crypto.subtle.deriveBits(
+        { name: 'HKDF', hash: 'SHA-256', salt, info: asciiBytes(SAS_INFO_PREFIX + roomId.toLowerCase()) },
+        base,
+        32
+      );
+      const n = new DataView(bits).getUint32(0, false) % 1_000_000;
+      const digits = String(n).padStart(6, '0');
+      return `${digits.slice(0, 3)} ${digits.slice(3)}`;
+    }
+
     // LRU of one session's transfer keys: at most `max` entries, least recently used evicted.
     function createTransferKeyCache(roomKey, session, max) {
       checkNonce(session && session.initNonce);
@@ -1721,8 +1783,14 @@
 
     let myRole = null;
     let peerRole = null;
-    // 'idle' | 'pending' | 'ok' | 'mismatch' | 'outdated'
+    // 'idle' | 'pending' | 'ok' | 'mismatch' | 'outdated' | 'sas'
     let handshake = 'idle';
+    // Safety number. mySas is our SAS nonce for our current hello: revealed at
+    // most once, so a session the peer renews without a new hello from us gets
+    // no number rather than a second reveal it could search against.
+    let mySas = null;          // { nonce: Uint8Array, revealed: boolean }
+    let peerSasCommit = null;  // from the peer's hello of the current session
+    let shownSas = null;       // the number last shown in this pairing
     let helloTimer = null;
     // WebSocket relay waiting states, all cleared by resetHandshake():
     let relayRetryTimer = null;   // the server's relay was full; a retry is scheduled
@@ -1854,6 +1922,8 @@
       helloTimer = null;
       handshake = 'idle';
       myNonce = peerNonce = session = null;
+      mySas = peerSasCommit = null;
+      setSasBadge(null);
       clearTimeout(relayRetryTimer);
       relayRetryTimer = null;
       relayBusyShown = relayIdle = relayExhausted = false;
@@ -1861,7 +1931,7 @@
 
     // A failed key check stays on screen until the next pairing.
     function handshakeFailed() {
-      return handshake === 'mismatch' || handshake === 'outdated';
+      return handshake === 'mismatch' || handshake === 'outdated' || handshake === 'sas';
     }
 
     function failHandshake(kind) {
@@ -1869,21 +1939,30 @@
       helloTimer = null;
       if (handshake === kind) return;
       handshake = kind;
-      const msg = kind === 'mismatch' ? MSG_KEY_MISMATCH : MSG_PEER_OUTDATED;
+      const msg = kind === 'mismatch' ? MSG_KEY_MISMATCH : kind === 'sas' ? MSG_SAS_FAILED : MSG_PEER_OUTDATED;
+      if (kind === 'sas') setSasBadge('SAFETY NUMBER: FAILED', 'err');
       abortAllTransfersLocally();
       log(msg, 'err');
       setDropEnabled(false, msg);
     }
 
     // Queued like every other frame, so our hello always leaves before our hello-ack.
-    function sendHello(channel, nonce) {
+    // Our hello also offers the safety number and commits to our SAS nonce.
+    // A peer that does not know "sas" reads only v and nonce.
+    function sendHello(channel, nonce, sasNonce) {
       const transferId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
       sendQueued(channel, async () => encodeFrame({
         type: FRAME_TYPE_HELLO,
         role: myRole,
         transferId,
         seq: 0,
-        payload: encoder.encode(JSON.stringify({ type: 'hello', v: 3, nonce: toBase64Url(nonce) })),
+        payload: encoder.encode(JSON.stringify({
+          type: 'hello',
+          v: 3,
+          nonce: toBase64Url(nonce),
+          caps: [SAS_CAP],
+          sasCommit: toBase64Url(await sasCommit(sasNonce)),
+        })),
         key: await deriveHelloKey(await roomKeyReady, transferId),
       })).catch((err) => log(`Hello failed: ${err.message}`, 'err'));
     }
@@ -1898,11 +1977,21 @@
       const nonces = myRole === ROLE_INITIATOR
         ? { initNonce: myNonce, respNonce: peerNonce }
         : { initNonce: peerNonce, respNonce: myNonce };
-      session = { keys: createTransferKeyCache(roomKey, nonces, TRANSFER_KEY_CACHE_MAX) };
+      session = { keys: createTransferKeyCache(roomKey, nonces, TRANSFER_KEY_CACHE_MAX), nonces, sas: null };
+      setSasBadge(null);
+      const ack = { type: 'hello-ack', v: 3 };
+      // Reveal our SAS nonce only to a peer that committed to its own in this
+      // session's hello, and only once.
+      if (peerSasCommit && mySas && !mySas.revealed) {
+        mySas.revealed = true;
+        ack.sasNonce = toBase64Url(mySas.nonce);
+        session.sas = { myNonce: mySas.nonce, peerCommit: peerSasCommit };
+      }
+      session.peerOffersSas = Boolean(peerSasCommit);
       const ch = getActiveChannel();
       if (isChannelOpen(ch)) {
         const transferId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
-        sendCtrl(ch, transferId, 0, { type: 'hello-ack', v: 3 }).catch(() => {});
+        sendCtrl(ch, transferId, 0, ack).catch(() => {});
       }
     }
 
@@ -1933,9 +2022,10 @@
     // Called whenever a transport opens (DataChannel or WS relay): new nonce, new session.
     function startHandshake(channel) {
       myNonce = crypto.getRandomValues(new Uint8Array(SESSION_NONCE_LEN));
+      mySas = { nonce: crypto.getRandomValues(new Uint8Array(SAS_NONCE_LEN)), revealed: false };
       session = null;
-      sendHello(channel, myNonce);
-      if (handshake === 'mismatch' || handshake === 'outdated') return;
+      sendHello(channel, myNonce, mySas.nonce);
+      if (handshakeFailed()) return;
       endTransfersForNewSession();
       enterPending();
       updateSession();
@@ -1956,19 +2046,83 @@
       if (peerNonce && sameTransferId(nonce, peerNonce)) return;
       endTransfersForNewSession();
       peerNonce = nonce;
+      peerSasCommit = parseSasCommit(ctrl);
       session = null;
       if (handshake === 'ok' || handshake === 'pending') enterPending();
       updateSession();
     }
 
+    // The peer's commitment from its hello, if it offered the safety number.
+    function parseSasCommit(ctrl) {
+      if (!Array.isArray(ctrl.caps) || !ctrl.caps.includes(SAS_CAP) || typeof ctrl.sasCommit !== 'string') return null;
+      try {
+        const commit = fromBase64Url(ctrl.sasCommit);
+        return commit.length === 32 ? commit : null;
+      } catch {
+        return null;
+      }
+    }
+
     // The peer derived the same session key (its hello-ack decrypted under it).
-    function acceptHelloAck() {
+    function acceptHelloAck(ctrl) {
       if (handshake !== 'pending') return;
       clearTimeout(helloTimer);
       helloTimer = null;
       handshake = 'ok';
       log('Peer key verified, session key confirmed (wire format v3).', 'ok');
       enableDropIfReady();
+      showSafetyNumber(session, ctrl).catch((err) => log(`Safety number failed: ${err.message}`, 'err'));
+    }
+
+    // null hides the badge.
+    function setSasBadge(text, cls) {
+      sasBadge.hidden = text === null;
+      sasBadge.textContent = text === null ? '' : text;
+      sasBadge.className = cls ? `badge ${cls}` : 'badge';
+    }
+
+    async function showSafetyNumber(current, ctrl) {
+      if (!current.peerOffersSas) {
+        setSasBadge('SAFETY NUMBER: PEER\'S APP TOO OLD', 'accent');
+        log('No safety number: the peer\'s page or app does not offer one yet.');
+        return;
+      }
+      let peerSasNonce = null;
+      try {
+        peerSasNonce = typeof ctrl.sasNonce === 'string' ? fromBase64Url(ctrl.sasNonce) : null;
+      } catch {}
+      if (!current.sas || !peerSasNonce) {
+        // A session renewed without a new hello on one side: that side's SAS
+        // nonce was already revealed, so this session has no number.
+        setSasBadge('SAFETY NUMBER: RELOAD BOTH SIDES', 'accent');
+        log('No safety number for this session (it was renewed). Reload both pages to get one.');
+        return;
+      }
+      const expected = peerSasNonce.length === SAS_NONCE_LEN ? await sasCommit(peerSasNonce) : null;
+      if (session !== current) return;
+      if (!expected || !sameBytes(expected, current.sas.peerCommit)) {
+        failHandshake('sas');
+        return;
+      }
+      const mine = current.sas.myNonce;
+      const sasNonces = myRole === ROLE_INITIATOR
+        ? { initSasNonce: mine, respSasNonce: peerSasNonce }
+        : { initSasNonce: peerSasNonce, respSasNonce: mine };
+      const number = await deriveSafetyNumber(keyBytes, roomId, { ...current.nonces, ...sasNonces });
+      if (session !== current || handshake !== 'ok') return;
+      setSasBadge(`SAFETY NUMBER: ${number}`, 'ok');
+      log(shownSas !== null && shownSas !== number
+        ? `New session — the safety number is now ${number}. Compare it again with your peer.`
+        : `Safety number: ${number}. Compare it with your peer by voice or another channel than the link's. ` +
+          'If the numbers differ, someone altered the link: stop and open a fresh one.', 'ok');
+      shownSas = number;
+    }
+
+    function sameBytes(a, b) {
+      if (a.length !== b.length) return false;
+      let diff = 0;
+      for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+      return diff === 0;
     }
 
     // The room's relay budget is spent: nothing more can cross the relay, so no
@@ -2437,7 +2591,7 @@
     }
 
     async function handleIncomingFrame(buffer) {
-      if (peerRole === null || handshake === 'mismatch' || handshake === 'outdated') return;
+      if (peerRole === null || handshakeFailed()) return;
 
       let frame;
       try {
@@ -2484,7 +2638,7 @@
         if (frame.seq === 0) {
           rememberTransferId(frame.transferId);
           if (ctrl.type === 'hello-ack') {
-            acceptHelloAck();
+            acceptHelloAck(ctrl);
             return;
           }
           if (handshake !== 'ok') throw new ProtocolError('integrity', 'Control frame before the session is confirmed');
@@ -2985,6 +3139,8 @@
           log('Rejoined the room — keeping the direct tunnel.');
           return;
         }
+        // A new pairing, possibly with another peer: its number is not a "change".
+        shownSas = null;
         resetHandshake();
         myRole = msg.initiator ? ROLE_INITIATOR : ROLE_RESPONDER;
         peerRole = msg.initiator ? ROLE_RESPONDER : ROLE_INITIATOR;

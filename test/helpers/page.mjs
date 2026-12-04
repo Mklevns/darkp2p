@@ -283,6 +283,7 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   // Hidden in the HTML until the page shows them.
   el('shareBtn').hidden = true;
   el('clearClipBtn').hidden = true;
+  el('sasBadge').hidden = true;
   page.events.length = 0;
 
   const document = {

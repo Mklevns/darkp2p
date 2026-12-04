@@ -8,6 +8,7 @@ import com.darkp2p.protocol.Notice
 import com.darkp2p.protocol.RoomEvent
 import com.darkp2p.protocol.RoomLink
 import com.darkp2p.protocol.RoomState
+import com.darkp2p.protocol.SafetyNumber
 import com.darkp2p.protocol.Transport
 import com.google.zxing.RGBLuminanceSource
 import java.security.SecureRandom
@@ -80,7 +81,7 @@ class AppLogicTest {
         RoomState.Ready(Transport.WS_RELAY, IpExposure.MASKED, 50, 40, false, true, false),
         RoomState.Interrupted(Transport.DIRECT, false), RoomState.Interrupted(Transport.DIRECT, true), RoomState.RelayBusy, RoomState.RelayIdle,
         RoomState.RelayExhausted(50, true, true), RoomState.RelayExhausted(50, false, false), RoomState.KeyMismatch, RoomState.PeerOutdated,
-        RoomState.RoomFull, RoomState.Fatal(FatalReason.ORIGIN_REJECTED), RoomState.Fatal(FatalReason.INVALID_ROOM),
+        RoomState.SafetyCheckFailed, RoomState.RoomFull, RoomState.Fatal(FatalReason.ORIGIN_REJECTED), RoomState.Fatal(FatalReason.INVALID_ROOM),
     )
 
     @Test
@@ -94,6 +95,8 @@ class AppLogicTest {
         assertEquals(3, listOf(Transport.DIRECT, Transport.TURN, Transport.WS_RELAY).map { RoomTexts.state(RoomState.Ready(it, IpExposure.MASKED, null, null, false, false, false)) }.toSet().size)
 
         assertTrue(RoomTexts.isProblem(RoomState.KeyMismatch))
+        assertTrue(RoomTexts.isProblem(RoomState.SafetyCheckFailed))
+        assertNotEquals(RoomTexts.state(RoomState.KeyMismatch), RoomTexts.state(RoomState.SafetyCheckFailed))
         assertTrue(RoomTexts.isProblem(RoomState.RelayExhausted(1, false, false)))
         assertTrue(RoomTexts.isProblem(RoomState.Interrupted(Transport.DIRECT, true)))
         assertFalse(RoomTexts.isProblem(RoomState.WaitingForPeer))
@@ -107,9 +110,15 @@ class AppLogicTest {
         for (must in listOf(
             Notice.DELIVERED, Notice.NOT_SENT_DECLINED, Notice.DOES_NOT_FIT_RELAY, Notice.SEND_ABORTED, Notice.RECEIVE_ABORTED,
             Notice.SENDER_ABORTED, Notice.RECEIVER_ABORTED, Notice.SENT_UNCONFIRMED, Notice.KEY_VERIFIED,
+            Notice.SAFETY_NUMBER, Notice.SAFETY_NUMBER_CHANGED, Notice.SAFETY_NUMBER_PEER_TOO_OLD, Notice.SAFETY_NUMBER_RENEWED,
         )) {
             assertTrue(RoomTexts.notice(RoomEvent(must)) != null, must.name)
         }
+        // The number itself is in the line.
+        assertEquals(true, RoomTexts.notice(RoomEvent(Notice.SAFETY_NUMBER, "123 456"))?.second)
+        assertNull(RoomTexts.safetyNumber(null))
+        assertEquals(R.string.room_safety_number to "123 456", RoomTexts.safetyNumber(SafetyNumber.Shown("123 456")))
+        assertEquals(3, listOf(SafetyNumber.Shown("1"), SafetyNumber.PeerTooOld, SafetyNumber.Renewed).map { RoomTexts.safetyNumber(it)?.first }.toSet().size)
         // Chat and frame-level notices never become a line (they carry no text the user needs).
         assertNull(RoomTexts.notice(RoomEvent(Notice.CHAT_FRAME_REFUSED)))
         assertNull(RoomTexts.notice(RoomEvent(Notice.FRAME_REFUSED)))

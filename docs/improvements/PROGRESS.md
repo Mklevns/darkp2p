@@ -87,3 +87,69 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   1. Browsers record a link's visit before any page script runs, so a link someone *opens* stays in their browsing history. The security page now says so. The only full fix would be a link format the browser never records, such as one the user pastes into the page instead of opening. That is a UX change, left for a decision.
   2. `sessionStorage` is written to disk by some browsers' session restore. Before this phase the key was in the URL, which they save as well, so nothing new is exposed.
   3. A Chromium "Duplicate tab" copies `sessionStorage` and the history entry. The duplicate would rejoin the same room, as it did before with the URL.
+
+### Phase 2: Safety number (web and Android) (2026-12-04)
+- **Tasks:** 2.A, 2.B, 2.C. Decision taken with its default (user, 2026-12-04): 6 digits in two groups of 3. The user also asked for the desktop client to be added to the plan: see "Track D" in `PLAN.md`.
+- **Files changed:**
+  - Web:
+    - `public/index.html`;
+    - `public/security.html`;
+    - `README.md` (wire-format section).
+  - Tests:
+    - `test/sas.test.mjs` (new);
+    - `test/caps.test.mjs`;
+    - `test/vectors.test.mjs`;
+    - `test/vectors/export.mjs`;
+    - `test/vectors/v3.json` (new `sas` group only);
+    - `test/helpers/page.mjs`.
+  - Android:
+    - `:protocol`: `Sas.kt` (new), `Ctrl.kt`, `Frames.kt`, `RoomMachine.kt`, `RoomTypes.kt`;
+    - `:app`: `RoomTexts.kt`, `RoomScreen.kt`, `strings.xml`;
+    - `:service`: `RoomController.kt` (attention notice);
+    - tests: `SasTest.kt` (new), `RoomHarness.kt` (relay tamper hook), `AppLogicTest.kt`.
+  - Docs: `docs/android/TECHNICAL_DESIGN.md` (§1.10, new §1.11), `docs/improvements/PLAN.md`.
+- **Start gate:** `npm run check` PASS, `npm test` 206/206 PASS, `npm run check:compose` PASS.
+- **Deviation from the plan, commit and reveal:**
+  - The plan derived the number from the session nonces alone. Someone in the middle chooses one of the nonces in each half of the attack, so they could try nonces until both halves give the same six digits (about 10⁶ HKDF calls, well under a second).
+  - So each hello now commits to a separate 32-byte SAS nonce (`sasCommit` = SHA-256(`"darkp2p/v3/sas-commit"` ‖ nonce)). The hello-ack reveals it (`sasNonce`) only after the peer's commitment has arrived, and never twice for one nonce. A reveal that does not match its commitment fails the session for good (`SafetyCheckFailed` until the next pairing).
+  - The number: HKDF-SHA256(room key, salt = initNonce ‖ respNonce ‖ initSasNonce ‖ respSasNonce, info = `"darkp2p/v3/sas:"` + lowercase room ID). The first 4 bytes, big endian, mod 10⁶, are shown as `ddd ddd`. The room ID is in it, so a link altered only in its room ID also shows.
+  - The new fields are optional, under `"caps":["sas"]`. A peer without them ignores them and shows *peer's app too old*; the v3 format is unchanged for it.
+  - A session renewed by one side only (no fresh hello from the other) has no number: *reload both sides*.
+- **Web:**
+  - A badge next to the mode badge.
+  - Log lines for a first number and for a changed number. A new pairing resets "changed".
+  - `deriveSafetyNumber` and `sasCommit` are in the framing block, so the vectors exporter can run them.
+- **Android:**
+  - `Ctrl.Hello.sasCommit` and `Ctrl.HelloAck(sasNonce)`; the encoders keep the page's field order.
+  - `Capabilities.SAS`, offered always: `["chat","sas"]` or `["sas"]`.
+  - `RoomState.Ready.safetyNumber` (`Shown`, `PeerTooOld`, `Renewed`), a new `RoomState.SafetyCheckFailed`, and the notices `SAFETY_NUMBER`, `SAFETY_NUMBER_CHANGED` (detail: the digits), `SAFETY_NUMBER_PEER_TOO_OLD`, `SAFETY_NUMBER_RENEWED` and `SAFETY_CHECK_FAILED`.
+  - The room screen shows the number in the status card. A failed check is an attention notice.
+- **Tests:**
+  - Node: 10 in `sas.test.mjs`:
+    - the commitment and HKDF derivation against `node:crypto`;
+    - two pages showing the same number over direct and over the relay;
+    - a scripted peer with a correct reveal, with no extension, with a wrong reveal (fails), with no reveal, and the rehello case;
+    - a link altered in transit, which gives different numbers on each side.
+  - The `vectors.test.mjs` check against `node:crypto`; `caps.test.mjs` updated for the page's new hello.
+  - Kotlin: 7 in `SasTest`:
+    - every `sas` vector, including the page's exact hello and hello-ack text;
+    - the number format and the room-ID dependence;
+    - decoding older messages;
+    - two machines showing the same number (direct, relay, without chat);
+    - a relay that rewrites a reveal makes the receiver fail and stay failed;
+    - a peer stripped of the extension gets no number, and files still flow;
+    - no reveal goes out before the peer's commitment.
+- **Verified in headless Chromium** against a real server (scratch script): both pages showed the same number (direct `617 622`, relay `194 389`), and a 1 MB file arrived with a matching hash and no errors.
+- **End gate:**
+  - `npm run check` PASS.
+  - `npm test` 217/217 PASS.
+  - `npm run check:compose` PASS.
+  - Android: `:protocol:check` PASS (75 tests, 0 failures). `checkModuleGraph`, `checkProtocolPurity`, `checkForbiddenApis`, `checkDependencies`, `checkTests` and `checkStructure` PASS.
+- **SKIPPED:** the Android SDK modules (`:transport`, `:storage`, `:service`, `:app`), because this container has no Android SDK. Installing one meant accepting Google's SDK licences, which was not approved here. These still need `./gradlew check`:
+  - the `:app` and `:service` edits (`RoomTexts`, `RoomScreen`, strings, `AppLogicTest`, the attention set);
+  - `:transport`'s `InteropTest`, which runs the real page against the app and would exercise the SAS fields live.
+
+  CI runs all of it on the push.
+- **Open questions:**
+  1. The safety number does not help against someone who has the real link *and* controls the signaling server: they can join both seats with the real key and pass every frame through. The security page and README say so.
+  2. The badge says *reload both sides* after a one-sided renewal. A transport switch makes both sides send a new hello, so both reveal fresh nonces. How often a one-sided renewal happens in practice has not been measured. Answering every new peer hello with a fresh hello of our own would remove it, at the cost of more renewals.

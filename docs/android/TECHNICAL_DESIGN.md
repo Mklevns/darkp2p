@@ -197,7 +197,7 @@ Toggling Force-WS **off** while on the relay → `rejoinRoom()`: close the signa
 
 Not part of the page's protocol, and built so the page never sees any of it.
 
-**Offer.** The app's hello carries one more field: `{"type":"hello","v":3,"nonce":"…","caps":["chat"]}`. The page's `acceptHello` reads only `v` and `nonce`, so to the page this is an ordinary v3 hello (`test/caps.test.mjs` runs the real page against such a peer). The page's own hello has no `caps`. Chat is on only when **both** hellos of the current session list `"chat"`; with a web peer it is off, the chat box stays hidden, and no chat frame is ever sent. Unknown names in `caps` are ignored, and anything but a list of strings offers nothing.
+**Offer.** The app's hello carries one more field: `{"type":"hello","v":3,"nonce":"…","caps":["chat"]}`. The page's `acceptHello` reads only `v` and `nonce`, so to the page this is an ordinary v3 hello (`test/caps.test.mjs` runs the real page against such a peer). The page's own hello offers only `"sas"` (§1.11). Chat is on only when **both** hellos of the current session list `"chat"`; with a web peer it is off, the chat box stays hidden, and no chat frame is ever sent. Unknown names in `caps` are ignored, and anything but a list of strings offers nothing.
 
 **Why it must never reach the page.** The page has no `chat` message: it answers one with `Unexpected control frame`, and if it is receiving a file at that moment it aborts that file. The gate is therefore in the state machine (`chatEnabled()`), not in the UI.
 
@@ -216,6 +216,10 @@ Not part of the page's protocol, and built so the page never sees any of it.
 * No timestamps, names or read receipts are sent. The text is never put in a log line, notice or `toString()`.
 
 ---
+
+### 1.11 Safety number (web and Android extension)
+
+Both clients offer `"sas"` in `caps` and add `sasCommit` (base64url SHA-256 of `"darkp2p/v3/sas-commit" ‖ sasNonce`, 32 random bytes per hello) to the hello. The hello-ack carries `sasNonce` only when the peer's hello of this session committed, and never twice for one nonce, so a session renewed by one side alone has no number (`SafetyNumber.Renewed`). A reveal that does not open the commitment is `RoomState.SafetyCheckFailed`, sticky like `KeyMismatch`. The number: `HKDF-SHA256(room key, initNonce ‖ respNonce ‖ initSasNonce ‖ respSasNonce, "darkp2p/v3/sas:" + lowercase room ID)`, the first 4 bytes big endian mod 10⁶, shown `ddd ddd` in `RoomState.Ready.safetyNumber` and as `Notice.SAFETY_NUMBER` (detail: the digits). Implemented in `:protocol` (`Sas.kt`); `SasTest` checks the page's `sas` vectors byte for byte, including the hello and hello-ack text.
 
 ## 2. Module & dependency architecture
 

@@ -96,6 +96,12 @@ fun RoomScreen(vm: RoomViewModel, room: RoomController, prefs: Prefs, modifier: 
                     color = if (RoomTexts.isProblem(state)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 )
                 if (state is RoomState.Ready) {
+                    RoomTexts.safetyNumber(state.safetyNumber)?.let { (text, digits) ->
+                        Text(
+                            if (digits != null) stringResource(text, digits) else stringResource(text),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
                     Text(stringResource(RoomTexts.ip(state.ip)), style = MaterialTheme.typography.bodyMedium)
                     val cap = state.relayCap
                     val left = state.relayRemaining

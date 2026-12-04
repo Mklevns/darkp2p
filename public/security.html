@@ -253,6 +253,7 @@
 
       <h2 id="link">What someone with the share link can do</h2>
       <p>The link contains both the room ID and the secret. There are no accounts and no other check, so "Peer key verified" means only that the other side has the same link.</p>
+      <p>Once the key is verified, both sides show a <strong>safety number</strong> of six digits. Read it to each other by voice, or compare it over a different channel than the one you sent the link by. If someone changed the link on its way and connected the two of you through rooms of their own, the numbers differ: stop, and send a fresh link another way. Neither side can choose its part of the number after seeing the other's, so they cannot try until the numbers match. Matching numbers do not help if the person in the middle also has the real link and controls the signaling server; they can pass everything through unchanged. If the other side's page or app is older, no number is shown.</p>
       <ul>
         <li>Anyone with the link can join the room while one of its two seats is free. If they join before the person you intended, they are your peer: they are offered whatever you send, and can offer you files (you must accept each one).</li>
         <li>The link keeps working after a transfer. The same room ID and secret can be used again later by anyone who has it.</li>

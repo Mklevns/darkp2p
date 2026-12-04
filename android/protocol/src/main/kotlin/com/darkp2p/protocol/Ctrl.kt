@@ -39,11 +39,18 @@ public data class ValidMeta(val name: String, val size: Long, val mime: String, 
 public sealed interface Ctrl {
     /**
      * [nonce] is null when the field is missing or not text. [caps] are the optional
-     * features the peer offers (see [Capabilities]); the web client sends none and
-     * ignores the field.
+     * features the peer offers (see [Capabilities]). [sasCommit] is the peer's
+     * safety-number commitment ([Sas]), null unless it is text.
      */
-    public data class Hello(val versionOk: Boolean, val nonce: String?, val caps: Set<String> = emptySet()) : Ctrl
-    public data object HelloAck : Ctrl
+    public data class Hello(
+        val versionOk: Boolean,
+        val nonce: String?,
+        val caps: Set<String> = emptySet(),
+        val sasCommit: String? = null,
+    ) : Ctrl
+
+    /** [sasNonce] is the peer's revealed safety-number nonce ([Sas]), null unless it is text. */
+    public data class HelloAck(val sasNonce: String? = null) : Ctrl
 
     /** Not yet validated: see [parseMeta]. */
     public data class Meta(val raw: JsonValue.Obj) : Ctrl
@@ -94,10 +101,11 @@ public sealed interface Ctrl {
                 obj["nonce"]?.stringOrNull,
                 // Anything but a list of strings offers nothing; unknown names are kept and ignored.
                 (obj["caps"] as? JsonValue.Arr)?.items?.take(Capabilities.MAX_LISTED)?.mapNotNull { it.stringOrNull }?.toSet() ?: emptySet(),
+                obj["sasCommit"]?.stringOrNull,
             )
             "chat" -> Chat(obj["text"]?.stringOrNull)
             "chat-ack" -> ChatAck(obj["seq"]?.safeIntegerOrNull)
-            "hello-ack" -> HelloAck
+            "hello-ack" -> HelloAck(obj["sasNonce"]?.stringOrNull)
             "meta" -> Meta(obj)
             "done" -> Done(obj["chunks"]?.safeIntegerOrNull, obj["size"]?.safeIntegerOrNull)
             "accept" -> Accept
@@ -153,11 +161,16 @@ public sealed interface Ctrl {
 
         // ---- Encoding: the exact JSON text the web client produces for each message. ----
 
-        /** Without [caps] this is the page's hello byte for byte; with them, one more field the page never reads. */
-        public fun hello(nonce: ByteArray, caps: List<String> = emptyList()): String = Json.stringify(
+        /**
+         * The fields in the page's order: `type`, `v`, `nonce`, then `caps` when not
+         * empty and `sasCommit` when given. A peer that knows neither reads only `v`
+         * and `nonce`.
+         */
+        public fun hello(nonce: ByteArray, caps: List<String> = emptyList(), sasCommit: ByteArray? = null): String = Json.stringify(
             Json.obj(
                 "type" to Json.str("hello"), "v" to Json.num(3), "nonce" to Json.str(Base64Url.encode(nonce)),
                 "caps" to caps.takeIf { it.isNotEmpty() }?.let { JsonValue.Arr(it.map(Json::str)) },
+                "sasCommit" to sasCommit?.let { Json.str(Base64Url.encode(it)) },
             ),
         )
 
@@ -165,7 +178,9 @@ public sealed interface Ctrl {
 
         public fun chatAck(seq: Long): String = """{"type":"chat-ack","seq":$seq}"""
 
-        public fun helloAck(): String = Json.stringify(Json.obj("type" to Json.str("hello-ack"), "v" to Json.num(3)))
+        public fun helloAck(sasNonce: ByteArray? = null): String = Json.stringify(
+            Json.obj("type" to Json.str("hello-ack"), "v" to Json.num(3), "sasNonce" to sasNonce?.let { Json.str(Base64Url.encode(it)) }),
+        )
 
         public fun meta(name: String, size: Long, mime: String, chunks: Long): String = Json.stringify(
             Json.obj("type" to Json.str("meta"), "name" to Json.str(name), "size" to Json.num(size), "mime" to Json.str(mime), "chunks" to Json.num(chunks)),
@@ -191,13 +206,16 @@ public sealed interface Ctrl {
 /**
  * Optional features a client offers in its `hello` (`"caps": [...]`).
  *
- * A feature is used only when both peers offer it. The web client offers none
- * and reads only `v` and `nonce` from a hello, so offering is invisible to it,
- * and nothing of an optional feature is ever sent to it.
+ * A feature is used only when both peers offer it. A peer that does not know a
+ * name ignores it, so offering is invisible to it, and nothing of that feature
+ * is ever sent to it. The web client offers [SAS] only.
  */
 public object Capabilities {
     /** Text chat between two Android clients. */
     public const val CHAT: String = "chat"
+
+    /** The safety number ([Sas]): web and Android. */
+    public const val SAS: String = "sas"
 
     /** Names read from one hello; more are ignored. */
     public const val MAX_LISTED: Int = 16

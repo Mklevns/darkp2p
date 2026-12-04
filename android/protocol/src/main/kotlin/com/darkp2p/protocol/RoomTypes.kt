@@ -145,6 +145,8 @@ public enum class Notice {
     TUNNEL_OPEN, TUNNEL_CLOSED, TUNNEL_DISCONNECTED, TUNNEL_FAILED, WEBRTC_TIMEOUT, WEBRTC_FAILED,
     RELAY_ACTIVE, RELAY_ACTIVE_HIDE_IP_NO_PRO, RELAY_CLOSED, RELAY_BUSY, RELAY_IDLE, RELAY_EXHAUSTED,
     KEY_VERIFIED, KEY_MISMATCH, PEER_OUTDATED, SESSION_UNCONFIRMED, SESSION_RENEWED,
+    /** detail: the number. [SAFETY_NUMBER_CHANGED]: a renewed session with the same peer got a different one. */
+    SAFETY_NUMBER, SAFETY_NUMBER_CHANGED, SAFETY_NUMBER_PEER_TOO_OLD, SAFETY_NUMBER_RENEWED, SAFETY_CHECK_FAILED,
     OFFERED, DOES_NOT_FIT_RELAY, FILE_TOO_LARGE, SENDING, AWAITING_CONFIRMATION, DELIVERED, SENT_UNCONFIRMED,
     NOT_SENT_DECLINED, NOT_SENT_PEER_BUSY, NOT_SENT_TOO_LARGE_FOR_PEER, SEND_ABORTED, SEND_INTERRUPTED, SEND_CANCELLED,
     RECEIVER_ABORTED,
@@ -201,6 +203,8 @@ public sealed interface RoomState {
          * (on Android, the permission to reach devices on the local network).
          */
         val relayedOnSameNetwork: Boolean = false,
+        /** Null only for a state built outside the room machine. */
+        val safetyNumber: SafetyNumber? = null,
     ) : RoomState
 
     /** [canReconnect]: the tunnel failed and only a manual reconnect (or the peer asking for the relay) restores it. */
@@ -210,6 +214,9 @@ public sealed interface RoomState {
     public data class RelayExhausted(val capBytes: Long?, val canTryDirect: Boolean, val proWouldRaise: Boolean) : RoomState
     public data object KeyMismatch : RoomState
     public data object PeerOutdated : RoomState
+
+    /** The peer revealed a safety-number nonce that does not match its commitment. Sticky until the next pairing. */
+    public data object SafetyCheckFailed : RoomState
     public data object RoomFull : RoomState
     public data class Fatal(val reason: FatalReason) : RoomState
 }
