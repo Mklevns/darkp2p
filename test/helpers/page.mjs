@@ -33,7 +33,8 @@ const SOURCE = inlineScript();
 
 // Names the script reads as globals and the harness replaces.
 const GLOBALS = ['document', 'window', 'location', 'history', 'localStorage', 'navigator', 'WebSocket',
-  'RTCPeerConnection', 'URL', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'crypto'];
+  'RTCPeerConnection', 'URL', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'crypto',
+  'sessionStorage', 'performance'];
 // eslint-disable-next-line no-new-func
 const runScript = new Function(...GLOBALS, SOURCE);
 
@@ -246,9 +247,13 @@ export function createFakeRtcNet() {
 // location.hash and location.href keep their old value after the page assigns
 // location.hash (until page.settleLocation()), as a browser may. `noSubtle`
 // and `noWebSocket` take crypto.subtle and WebSocket away, as a browser does
-// on an insecure origin or with the API switched off.
+// on an insecure origin or with the API switched off. `session` is the tab's
+// sessionStorage (a Map, shared between loads to model a reload), and
+// `navigationType` what Navigation Timing reports ('navigate', 'reload',
+// 'back_forward'). `navigator` stands in for the browser's (clipboard, share).
 export function loadPage({ port, hash = '', search = '', lazyLocation = false, forceWsRelay = false,
-  hideIp = false, rtc = null, storage = {}, noSubtle = false, noWebSocket = false }) {
+  hideIp = false, rtc = null, storage = {}, noSubtle = false, noWebSocket = false,
+  session = new Map(), navigationType = 'navigate', navigator = {} }) {
   const page = {
     logs: [],        // { text, cls } in order
     events: [],      // log lines, drop enable/disable and label changes, in order
@@ -275,6 +280,9 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   el('dropLabel').textContent = 'WAITING FOR PEER HANDSHAKE...';
   el('forceWsRelay').checked = forceWsRelay;
   el('hideIpToggle').checked = hideIp;
+  // Hidden in the HTML until the page shows them.
+  el('shareBtn').hidden = true;
+  el('clearClipBtn').hidden = true;
   page.events.length = 0;
 
   const document = {
@@ -323,6 +331,15 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
       if (lazyLocation) pendingHash = u.hash;
       else currentHash = u.hash;
     },
+  };
+  page.session = session;
+  const sessionStorage = {
+    getItem: (k) => (session.has(k) ? session.get(k) : null),
+    setItem: (k, v) => { session.set(k, String(v)); },
+    removeItem: (k) => { session.delete(k); },
+  };
+  const performance = {
+    getEntriesByType: (type) => (type === 'navigation' ? [{ type: navigationType }] : []),
   };
   const store = new Map(Object.entries(storage));
   const localStorage = {
@@ -398,11 +415,11 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     ? { getRandomValues: (a) => globalThis.crypto.getRandomValues(a) }
     : globalThis.crypto;
   runScript(
-    document, window, location, history, localStorage, {}, noWebSocket ? undefined : PageWebSocket, RTC, PageURL,
+    document, window, location, history, localStorage, navigator, noWebSocket ? undefined : PageWebSocket, RTC, PageURL,
     async () => { throw new Error('no fetch in the page harness'); },
     (fn, ms = 0, ...args) => addTimer('timeout', fn, ms, args), dropTimer,
     (fn, ms = 0, ...args) => addTimer('interval', fn, ms, args), dropTimer,
-    pageCrypto,
+    pageCrypto, sessionStorage, performance,
   );
 
   page.logTexts = () => page.logs.map((l) => l.text);

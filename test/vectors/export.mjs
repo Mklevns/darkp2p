@@ -62,7 +62,7 @@ function loadPage() {
     if (!m) throw new Error(`index.html has no function ${name}`);
     return m[0];
   };
-  return { framing: block[1], link: fn('toBase64Url') + fn('fromBase64Url') + fn('initRoomAndKey') };
+  return { framing: block[1], link: fn('toBase64Url') + fn('fromBase64Url') + fn('parseRoomFragment') };
 }
 
 const PAGE = loadPage();
@@ -83,15 +83,16 @@ return {
 };`)(shim);
 }
 
-// The page's link parser on a given fragment. `isNew` means the page ignored
-// the fragment and made a new room.
+// The page's link parser on a given location.hash (initRoomAndKey drops its
+// first character). `isNew` means the page ignored the fragment and made a
+// new room.
 function parseLink(hash) {
-  const random = drbg(`link|${hash}`);
   // eslint-disable-next-line no-new-func
-  return new Function('location', 'crypto', 'btoa', 'atob', `${PAGE.link}
-const r = initRoomAndKey();
-return { roomId: r.roomId, keyBytes: r.keyBytes, isNew: r.isNew === true, fragment: r.roomId + ':' + toBase64Url(r.keyBytes) };`)(
-    { hash }, { getRandomValues: (a) => random.fill(a) }, btoa, atob);
+  return new Function('btoa', 'atob', `${PAGE.link}
+const r = parseRoomFragment(${JSON.stringify(hash.slice(1))});
+if (!r) return { isNew: true };
+return { roomId: r.roomId, keyBytes: r.keyBytes, isNew: false, fragment: r.roomId + ':' + toBase64Url(r.keyBytes) };`)(
+    btoa, atob);
 }
 
 // HKDF output as raw bytes. The page's keys are not extractable, so this

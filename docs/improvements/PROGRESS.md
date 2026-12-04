@@ -38,3 +38,52 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Open questions:**
   1. `SIGNAL_QUEUE_CAP` is a constant, not an env setting. The relay pauses senders at 512 KB queued, so a working receiver stays far below 2 MB. Make it tunable only if a real deployment shows a need.
   2. Memory is now bounded per socket (about 2 MB plus one message), not globally. 1000 connections × 2 MB is still above the 384 MB container limit in theory. Reaching it needs about 170 client addresses (6 sockets each) all paused at once. The aggregate limits in Phase 5 (5.H, 5.I) are the next layer.
+
+### Phase 1: Link and file-name safety (web) (2026-12-04)
+- **Tasks:** 1.A, 1.B, 1.C. Decision 1.A taken with its default (user, 2026-12-04): the fragment is removed from the address bar.
+- **Files changed:**
+  - `public/index.html`.
+  - `public/how-it-works.html`, `public/security.html`.
+  - `server.js`: `lastmod` of `/`, `/how-it-works` and `/security` only.
+  - `README.md` (Architecture).
+  - `docs/improvements/PLAN.md` (1.C wording).
+  - `test/helpers/page.mjs`: `sessionStorage`, `performance`, `navigator`, and the hidden buttons.
+  - `test/sharelink.test.mjs` (rewritten for the new behaviour).
+  - `test/vectors/export.mjs`.
+  - `test/filenames.test.mjs` (new).
+- **Start gate:** `npm run check` PASS, `npm test` 196/196 PASS.
+- **1.A link out of the URL:**
+  - `initRoomAndKey` takes the room from the fragment. On a reload or back/forward visit (Navigation Timing `type`) it falls back to the tab's `sessionStorage['darkp2p_room']`. Otherwise it makes a new room.
+  - The parsing is now `parseRoomFragment`, with the same rules as before.
+  - The page no longer assigns `location.hash`. If the URL had a fragment, `history.replaceState` replaces it with `pathname + search`.
+  - The payment-return cleanup now replaces the URL with `pathname` alone (before: `pathname#fragment`).
+  - The fresh-visit check stops a tab that once had a room from reusing it when the user opens the bare address again.
+- **1.B hostile names:**
+  - `FileNames` (`safe`, `safeMime`, `extension`) is in the framing block. It ports `android/service/.../Files.kt` rule for rule, using Unicode property escapes for Java's character types and `isWhitespace`.
+  - It is applied once in `onIncomingMeta`, right after `parseMeta`. Every later use (offer, logs, save picker, download name, Blob type) sees the cleaned values.
+  - `parseMeta` is unchanged: its output is pinned by `v3.json` and ported in Android `:protocol`.
+  - The offer reads `INCOMING FILE: <name> (type .EXT, … MB, …)`, or `no file extension` when there is none.
+- **1.C clipboard and share:**
+  - **Deviation from the plan:** instead of clearing after a minute, Copy reveals a **Clear clipboard** button, and the log says to clear it after pasting. A page cannot see what is on the clipboard without a permission prompt, so a timer could erase something the user copied since.
+  - A **Share** button (`navigator.share({url})`) is shown only where the browser has it. A cancelled share sheet is not reported as an error.
+- **`test/vectors/export.mjs`:** it extracted `initRoomAndKey` by regex, which now calls helpers outside it. It now extracts `parseRoomFragment`. `v3.json` is byte-identical: the drift test passes with no regeneration, so the Android link vectors are unchanged.
+- **Tests:** 7 in `filenames.test.mjs` and 12 in `sharelink.test.mjs` (10 replacing 7, plus Copy/Clear and Share).
+  - **Filename cases:** every Kotlin `FilesTest` case; long names with exact expected results (CJK, emoji, an over-long extension); 20 000 seeded random names; MIME types; extensions; `parseMeta` left as is.
+  - **End to end:** two harness pages over a real server, where `../invoice-‮fdp.exe` with `text/html` arrives as `_invoice-fdp.exe`, `application/octet-stream`.
+  - Against the previous page, 9 of the new and changed tests fail and the filename file fails to load (`FileNames` undefined). The 4 that pass cover unchanged behaviour.
+- **Verified in headless Chromium** against a real server (scratch script, not committed):
+  - a fresh page's URL has no fragment;
+  - an opened link is removed from the address bar while the share box shows it;
+  - a reload keeps the room, and a new visit in the same tab gets a new one;
+  - a hostile name shows as `_invoice-fdp.exe (type .EXE, …)` and downloads under that name;
+  - the Share button is hidden where `navigator.share` is missing;
+  - there were no console errors.
+- **End gate:**
+  - `npm run check` PASS.
+  - `npm test` 206/206 PASS.
+  - `npm run check:compose` PASS.
+- **SKIPPED:** `./gradlew check`, because `android/` is unchanged and `v3.json` is unchanged.
+- **Open questions:**
+  1. Browsers record a link's visit before any page script runs, so a link someone *opens* stays in their browsing history. The security page now says so. The only full fix would be a link format the browser never records, such as one the user pastes into the page instead of opening. That is a UX change, left for a decision.
+  2. `sessionStorage` is written to disk by some browsers' session restore. Before this phase the key was in the URL, which they save as well, so nothing new is exposed.
+  3. A Chromium "Duplicate tab" copies `sessionStorage` and the history entry. The duplicate would rejoin the same room, as it did before with the URL.

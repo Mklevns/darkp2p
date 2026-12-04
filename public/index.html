@@ -228,6 +228,7 @@
     .cancel-btn { display: block; width: 100%; margin: -8px 0 16px; border-color: var(--warn); color: var(--warn); }
     .cancel-btn:hover:not(:disabled) { background: var(--warn); color: #000; }
     .cancel-btn[hidden] { display: none; }
+    .row button[hidden] { display: none; }
     .rx-panel[hidden] { display: none; }
     .rx-panel progress { margin: 0 0 12px; }
     .rx-panel .cancel-btn { margin: 0; }
@@ -459,6 +460,8 @@
       <div class="row">
         <input type="text" id="shareUrl" readonly placeholder="Requires JavaScript — no link yet" />
         <button id="copyBtn">Copy</button>
+        <button type="button" id="shareBtn" hidden>Share</button>
+        <button type="button" id="clearClipBtn" hidden>Clear clipboard</button>
       </div>
       <noscript>
         <div class="noscript-note">JavaScript is turned off, so this page cannot make a link or encrypt anything. In Tor Browser the "Safest" security level turns it off: click the shield icon, choose "Standard", then reload.</div>
@@ -684,6 +687,14 @@
     function storageRemove(key) {
       try { localStorage.removeItem(key); } catch {}
     }
+    // This tab only. Holds the room and key so a reload rejoins the same room
+    // after the link has been taken out of the address bar.
+    function sessionGet(key) {
+      try { return sessionStorage.getItem(key); } catch { return null; }
+    }
+    function sessionSet(key, value) {
+      try { sessionStorage.setItem(key, value); } catch {}
+    }
 
     let badgeSeq = 0;
     // True once we've signaled an ICE candidate that reveals one of our real IPs,
@@ -779,31 +790,57 @@
         : 'DROP FILE HERE OR CLICK TO SELECT';
     }
 
-    function initRoomAndKey() {
-      const rawHash = location.hash.slice(1);
-      const parts = rawHash.split(':');
+    const ROOM_SESSION_KEY = 'darkp2p_room';
+
+    // "<roomId>:<key>" -> { roomId, keyBytes }, or null if malformed.
+    function parseRoomFragment(raw) {
+      const parts = String(raw).split(':');
       if (parts.length === 2 && /^[a-f0-9]{16,64}$/i.test(parts[0]) && parts[1].length >= 43) {
         try {
           const keyBytes = fromBase64Url(parts[1]);
           if (keyBytes.length === 32) return { roomId: parts[0], keyBytes };
         } catch {}
       }
+      return null;
+    }
+
+    // A reload (or going back to the page) keeps this tab's room. Any other
+    // visit without a link gets a fresh room, even in a tab that had one.
+    function isReturnToPage() {
+      try {
+        const [nav] = performance.getEntriesByType('navigation');
+        return Boolean(nav) && (nav.type === 'reload' || nav.type === 'back_forward');
+      } catch {
+        return false;
+      }
+    }
+
+    function initRoomAndKey() {
+      const fromLink = parseRoomFragment(location.hash.slice(1));
+      if (fromLink) return fromLink;
+      if (isReturnToPage()) {
+        const fromTab = parseRoomFragment(sessionGet(ROOM_SESSION_KEY) || '');
+        if (fromTab) return fromTab;
+      }
       const roomBytes = crypto.getRandomValues(new Uint8Array(16));
       const keyBytes = crypto.getRandomValues(new Uint8Array(32));
       const roomId = Array.from(roomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-      return { roomId, keyBytes, isNew: true };
+      return { roomId, keyBytes };
     }
 
-    const { roomId, keyBytes, isNew: isNewRoom } = initRoomAndKey();
+    const { roomId, keyBytes } = initRoomAndKey();
     // The share link is built from the room ID and key themselves, never read
-    // back from location.href or location.hash: after `location.hash = ...`
-    // those can still hold the old URL for a moment (seen in Tor Browser),
-    // which gave a link without the room and key. The query string is left
-    // out on purpose, so a payment return (?NP_id=...) never ends up in it.
+    // back from location. The query string is left out on purpose, so a
+    // payment return (?NP_id=...) never ends up in it.
     const shareFragment = `${roomId}:${toBase64Url(keyBytes)}`;
     const shareUrl = `${location.origin}${location.pathname}#${shareFragment}`;
-    if (isNewRoom) location.hash = shareFragment;
     shareUrlEl.value = shareUrl;
+    // The key stays out of the address bar and this history entry: the link
+    // lives in the share box, and this tab's sessionStorage keeps the room for
+    // a reload. A link the browser opened is already in its history; no page
+    // can remove that, but the entry no longer holds the key.
+    sessionSet(ROOM_SESSION_KEY, shareFragment);
+    if (location.hash) history.replaceState(null, '', `${location.pathname}${location.search}`);
 
     // The link above needs neither of these, but nothing else works without
     // them. Web Crypto is missing on a plain http:// address (a .onion one is
@@ -844,15 +881,43 @@
       }
     };
 
+    // The link is the key to the room: anything that can read the clipboard
+    // can join. A page cannot check what is on the clipboard without asking
+    // for permission, so it is cleared on request rather than on a timer that
+    // could wipe something copied since.
+    const clearClipBtn = document.getElementById('clearClipBtn');
     document.getElementById('copyBtn').onclick = async () => {
       try {
         await navigator.clipboard.writeText(shareUrlEl.value);
-        log('Drop link copied to clipboard.', 'ok');
+        clearClipBtn.hidden = false;
+        log('Drop link copied. Clear the clipboard once you have pasted it: whoever has the link can join the room.', 'ok');
       } catch {
         shareUrlEl.select();
         log('Clipboard blocked — press Ctrl+C / Cmd+C to copy.', 'err');
       }
     };
+    clearClipBtn.onclick = async () => {
+      clearClipBtn.hidden = true;
+      try {
+        await navigator.clipboard.writeText('');
+        log('Clipboard cleared.', 'ok');
+      } catch {
+        log('Clipboard blocked — could not clear it.', 'err');
+      }
+    };
+
+    // The system share sheet, where the browser offers one (mostly phones).
+    const shareBtn = document.getElementById('shareBtn');
+    if (typeof navigator.share === 'function') {
+      shareBtn.hidden = false;
+      shareBtn.onclick = async () => {
+        try {
+          await navigator.share({ url: shareUrlEl.value });
+        } catch (err) {
+          if (!err || err.name !== 'AbortError') log('Sharing failed — copy the link instead.', 'err');
+        }
+      };
+    }
 
     // A paid invoice is remembered until its token is claimed, so a refresh,
     // a closed tab or a server restart cannot lose it.
@@ -996,10 +1061,8 @@
         }
       }
       if (paymentId !== null || params.get('invoiceId') !== null) {
-        // shareFragment, not location.hash: see the note where it is defined.
-        const cleanUrl = `${location.pathname}#${shareFragment}`;
-        history.replaceState(null, '', cleanUrl);
-        shareUrlEl.value = shareUrl;
+        // The room is kept in this tab's sessionStorage, not in the URL.
+        history.replaceState(null, '', location.pathname);
       }
 
       const claim = readPendingClaim();
@@ -1223,6 +1286,74 @@
         this.reason = reason;
       }
     }
+
+    // Received names and types are chosen by the peer, so they are treated as
+    // hostile before they are shown or used to save a file. A port of the
+    // Android client's FileNames (android/service/.../Files.kt): no path
+    // separators or reserved characters, no control or invisible formatting
+    // characters (a right-to-left override can make "exe.pdf" of "fdp.exe"),
+    // no leading dots, at most 200 UTF-8 bytes with the extension kept.
+    // parseMeta's own normalization is part of the wire contract, unchanged.
+    const FileNames = (() => {
+      const FALLBACK = 'download.bin';
+      const MAX_BYTES = 200;
+      // Java's Character.isWhitespace: space separators except the no-break
+      // ones, the ASCII whitespace controls, and line/paragraph separators.
+      const WHITESPACE = /^(?:[\t\n\v\f\r\x1C-\x1F\p{Zl}\p{Zp}]|(?![\u00A0\u2007\u202F])\p{Zs})$/u;
+      const DROPPED = /^[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}]$/u;
+      const RESERVED = /^[\/\\:*?"<>|]$/;
+      const MIME = /^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,63}\/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]{0,63}$/;
+      const utf8Bytes = (ch) => {
+        const cp = ch.codePointAt(0);
+        return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+      };
+      const utf8Length = (str) => {
+        let n = 0;
+        for (const ch of str) n += utf8Bytes(ch);
+        return n;
+      };
+
+      function safe(name) {
+        let cleaned = '';
+        // for...of walks code points; a lone surrogate comes out on its own.
+        for (const ch of String(name ?? '')) {
+          if (WHITESPACE.test(ch)) cleaned += ' ';
+          else if (DROPPED.test(ch)) continue;
+          else if (RESERVED.test(ch)) cleaned += '_';
+          else cleaned += ch;
+        }
+        let result = cleaned.replace(/ {2,}/g, ' ').replace(/^[. ]+/, '').replace(/[. ]+$/, '');
+        if (!result) return FALLBACK;
+
+        // Shorten the base name, never inside a character, keeping the extension.
+        if (utf8Length(result) > MAX_BYTES) {
+          const dot = result.lastIndexOf('.');
+          const ext = dot > 0 && result.length - dot <= 16 ? result.slice(dot) : '';
+          let budget = MAX_BYTES - utf8Length(ext);
+          let base = '';
+          for (const ch of result.slice(0, result.length - ext.length)) {
+            budget -= utf8Bytes(ch);
+            if (budget < 0) break;
+            base += ch;
+          }
+          result = base.replace(/ +$/, '') + ext || FALLBACK;
+        }
+        return result;
+      }
+
+      // The announced type if it is a plain "type/subtype", else a neutral one.
+      function safeMime(mime) {
+        return typeof mime === 'string' && MIME.test(mime) ? mime.toLowerCase() : 'application/octet-stream';
+      }
+
+      // What follows the last dot, if the name has a base before it.
+      function extension(name) {
+        const dot = name.lastIndexOf('.');
+        return dot > 0 ? name.slice(dot + 1) : '';
+      }
+
+      return { FALLBACK, safe, safeMime, extension };
+    })();
 
     class RxStateMachine {
       // Validates a decoded meta object and returns the normalized metadata.
@@ -2044,6 +2175,8 @@
         sendCtrl(channel, transferId, 1, { type: 'abort', reason: 'integrity' }).catch(() => {});
         throw err;
       }
+      // From here on, only the cleaned name and type are shown or saved.
+      meta = { ...meta, name: FileNames.safe(meta.name), mime: FileNames.safeMime(meta.mime) };
 
       // One incoming transfer at a time; an outgoing one does not count.
       if (rx) {
@@ -2102,7 +2235,10 @@
       box.className = 'box offer';
       const text = document.createElement('div');
       text.className = 'offer-text';
-      text.textContent = `INCOMING FILE: ${meta.name} (${mb(meta.size)} MB, ${mode})`;
+      // The extension on its own: it decides what opening the file will do.
+      const ext = FileNames.extension(meta.name);
+      const kind = ext ? `type .${ext.toUpperCase()}` : 'no file extension';
+      text.textContent = `INCOMING FILE: ${meta.name} (${kind}, ${mb(meta.size)} MB, ${mode})`;
       const row = document.createElement('div');
       row.className = 'row';
       const acceptBtn = document.createElement('button');

@@ -197,9 +197,9 @@
       <h1>How DarkP2P works</h1>
       <p class="lede">What happens between opening the page and a file arriving in the other browser, and which machine sees what at each step.</p>
       <h2 id="key">1. The key is made in your browser and lives in the URL fragment</h2>
-      <p>When you open the page without a link, your browser generates two random values with the Web Crypto random generator: a 16-byte room ID and a 32-byte (256-bit) secret. Both are written into the part of the address after the <code>#</code>:</p>
+      <p>When you open the page without a link, your browser generates two random values with the Web Crypto random generator: a 16-byte room ID and a 32-byte (256-bit) secret. Both go into the part of the share link after the <code>#</code>:</p>
       <pre>https://darkp2p.com/#&lt;room ID, 32 hex characters&gt;:&lt;secret, base64url&gt;</pre>
-      <p>That address is the share link. Whoever opens it gets the same room ID and the same secret.</p>
+      <p>Whoever opens that link gets the same room ID and the same secret. The page shows the link in its share box and keeps it out of the address bar: a link you open is removed from the address bar as soon as the page has read it. So the secret is not left in the tab's address or its back/forward history. The tab keeps the room in its session storage, so a reload rejoins the same room; a new visit without a link starts a new one.</p>
       <p>The part of a URL after <code>#</code> is called the fragment. Browsers use it locally and leave it out of the requests they send, so it is not in the HTTP request for the page and not in the WebSocket handshake. The page then sends the room ID to the server on purpose, so the server can pair the two browsers. It never sends the secret.</p>
       <p>The secret is not used directly. Each file gets its own AES-256-GCM key, derived with HKDF-SHA256 from the secret, a random ID for that file, and two random values the browsers exchange when they connect.</p>
 

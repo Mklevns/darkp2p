@@ -46,7 +46,7 @@ The review found that one client can make the server run out of memory. Every ro
   * Show the extension separately in the offer prompt.
   * Use the same rules for the saved file name.
 * **1.C Clipboard and sharing.**
-  * Offer to clear the copied link after a minute, as Android does.
+  * After copying, show a **Clear clipboard** button. (Android clears after a minute. A page cannot check what is on the clipboard without a permission prompt, so a timer could wipe something copied since.)
   * On devices that support it, add a Share button using `navigator.share()`.
 * **Decisions:**
   * 1.A: removing the fragment means the address bar no longer shows a shareable link. *Default:* remove it; the share field and the copy button remain.

@@ -409,9 +409,9 @@ const notFoundPage = loadPage('404.html', false);
 // Every indexable page: clean URL -> file in public/. `lastmod` is what
 // sitemap.xml reports, so bump it when the page's content changes.
 const SITE_PAGES = [
-  { path: '/', file: 'index.html', lastmod: '2026-11-22' },
-  { path: '/how-it-works', file: 'how-it-works.html', lastmod: '2026-11-22' },
-  { path: '/security', file: 'security.html', lastmod: '2026-11-22' },
+  { path: '/', file: 'index.html', lastmod: '2026-12-04' },
+  { path: '/how-it-works', file: 'how-it-works.html', lastmod: '2026-12-04' },
+  { path: '/security', file: 'security.html', lastmod: '2026-12-04' },
   { path: '/tor', file: 'tor.html', lastmod: '2026-11-22' },
   { path: '/compare', file: 'compare.html', lastmod: '2026-11-22' },
   { path: '/abuse', file: 'abuse.html', lastmod: '2026-11-22' },
