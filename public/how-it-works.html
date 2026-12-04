@@ -258,7 +258,7 @@
       <ul>
         <li>Free rooms get a STUN server only. If the direct connection fails, they fall back to the WebSocket relay described above.</li>
         <li>If either peer in a room has a valid Pro token, both peers also get short-lived TURN credentials. WebRTC then uses TURN when it finds no direct route.</li>
-        <li>With a Pro token you can tick <em>Hide my IP from peer</em>. Your browser then offers only TURN routes, so your peer sees the TURN server's address in place of yours. If TURN is not available, the page refuses to connect instead of falling back to a direct connection.</li>
+        <li>You can tick <em>Hide my IP from peer</em>. With a Pro token your browser then offers only TURN routes, so your peer sees the TURN server's address in place of yours. Without one, the page uses the encrypted WebSocket relay instead (50 MB per room). It never falls back to a direct connection.</li>
       </ul>
       <p>The TURN server relays the DTLS-encrypted WebRTC stream, and DarkP2P's AES-256-GCM layer is inside that. It sees addresses and traffic volume, not content. It has no per-room byte cap like the WebSocket relay, only its own bandwidth and session quotas.</p>
 

@@ -81,7 +81,7 @@
             "name": "Does WebRTC hide my IP address?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay, turn on Hide my IP with a Pro token, or use a VPN or Tor Browser."
+              "text": "No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay or Hide my IP, or use a VPN or Tor Browser."
             }
           }
         ]
@@ -214,6 +214,8 @@
       text-transform: uppercase;
     }
     button:hover:not(:disabled) { background: var(--accent); color: #000; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .dropzone:focus-visible { outline-offset: 4px; }
     button:disabled { border-color: var(--border); color: var(--muted); cursor: not-allowed; }
     .dropzone {
       text-align: center;
@@ -460,7 +462,7 @@
     <div class="box">
       <div style="font-size:0.75rem; margin-bottom:6px; color:var(--muted);">SHARE LINK WITH PEER:</div>
       <div class="row">
-        <input type="text" id="shareUrl" readonly placeholder="Requires JavaScript — no link yet" />
+        <input type="text" id="shareUrl" readonly aria-label="Share link" placeholder="Requires JavaScript — no link yet" />
         <button id="copyBtn">Copy</button>
         <button type="button" id="shareBtn" hidden>Share</button>
         <button type="button" id="clearClipBtn" hidden>Clear clipboard</button>
@@ -480,34 +482,34 @@
         <button type="button" class="link-btn" id="openProModalBtn">Get Pro Token →</button>
       </div>
       <div class="row">
-        <input type="text" id="proToken" placeholder="Paste token for strict NAT / firewall relay" />
+        <input type="text" id="proToken" aria-label="Pro token" placeholder="Paste token for strict NAT / firewall relay" />
         <button id="saveTokenBtn">Save</button>
       </div>
       <label class="toggle-row">
         <input type="checkbox" id="hideIpToggle" />
-        Hide my IP from peer (Pro — forces TURN relay, disables direct P2P)
+        Hide my IP from peer (TURN relay with Pro, else WebSocket relay • disables direct P2P)
       </label>
     </div>
 
-    <div class="box dropzone disabled" id="dropzone">
+    <div class="box dropzone disabled" id="dropzone" role="button" tabindex="0" aria-disabled="true" aria-labelledby="dropLabel">
       <div id="dropLabel">WAITING FOR PEER HANDSHAKE...</div>
       <input type="file" id="fileInput" hidden disabled />
-      <progress id="progress" value="0" max="100"></progress>
+      <progress id="progress" value="0" max="100" aria-label="Send progress"></progress>
     </div>
     <button type="button" id="cancelBtn" class="cancel-btn" hidden>Cancel send</button>
 
     <div class="box rx-panel" id="rxPanel" hidden>
       <div class="offer-text" id="rxLabel"></div>
-      <progress id="rxProgress" value="0" max="100"></progress>
+      <progress id="rxProgress" value="0" max="100" aria-label="Receive progress"></progress>
       <button type="button" id="cancelRxBtn" class="cancel-btn">Cancel receive</button>
     </div>
 
-    <div id="log"></div>
+    <div id="log" role="log" aria-live="polite" aria-label="Activity"></div>
 
     <div class="monetize">
       <div class="vpn-banner">
         Direct WebRTC exposes your IP to your peer. To hide it, tick Force WebSocket relay,
-        use Hide my IP (Pro), or use a
+        use Hide my IP, or use a
         <a href="https://pr.tn/ref/CHFBFCM8" target="_blank" rel="noopener noreferrer sponsored">VPN</a>
         or Tor Browser.
       </div>
@@ -541,7 +543,7 @@
 
       <details>
         <summary>Does WebRTC hide my IP address?</summary>
-        <p>No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay, turn on Hide my IP with a Pro token, or use a <a href="https://pr.tn/ref/CHFBFCM8" target="_blank" rel="noopener noreferrer sponsored">VPN</a> or Tor Browser.</p>
+        <p>No. Direct P2P connections expose your IP address to the other peer during NAT traversal. To hide it, turn on Force WebSocket relay or Hide my IP, or use a <a href="https://pr.tn/ref/CHFBFCM8" target="_blank" rel="noopener noreferrer sponsored">VPN</a> or Tor Browser.</p>
       </details>
     </section>
     </main>
@@ -560,7 +562,7 @@
       <div class="modal">
         <div class="modal-head">
           <h2 id="proModalTitle">PRO TURN RELAY ACCESS</h2>
-          <button type="button" id="closeProModalBtn" style="padding:4px 8px;">✕</button>
+          <button type="button" id="closeProModalBtn" aria-label="Close" style="padding:4px 8px;">✕</button>
         </div>
         <div class="modal-sub">
           Unlocks dedicated TURN relay traversal through strict corporate firewalls &amp; CGNAT, plus higher WebSocket relay caps for Tor Browser. No account. Payments go through NOWPayments, which keeps its own records.
@@ -707,6 +709,7 @@
     // not say whether the peer is the one that already saw the address, so the
     // badge never goes back to "masked" on a guess. Reload for a clean slate.
     let localIpSignaled = false;
+    let pcHidesIp = false; // the current RTCPeerConnection was made relay-only
 
     function setBadges(modeClass, modeText, ipClass, ipText) {
       modeBadge.className = `badge${modeClass ? ' ' + modeClass : ''}`;
@@ -785,6 +788,7 @@
     function setDropEnabled(enabled, label) {
       fileInput.disabled = !enabled;
       dropzone.classList.toggle('disabled', !enabled);
+      dropzone.setAttribute('aria-disabled', String(!enabled));
       if (label) dropLabel.textContent = label;
     }
 
@@ -858,31 +862,65 @@
         'Open the page over https:// or its .onion address, in an up-to-date browser.', 'err');
     }
 
+    // The Pro dialog takes focus when it opens, keeps Tab inside, and gives
+    // focus back to what opened it.
     const proModal = document.getElementById('proModal');
-    document.getElementById('openProModalBtn').onclick = () => proModal.classList.add('open');
-    document.getElementById('closeProModalBtn').onclick = () => proModal.classList.remove('open');
+    const closeProModalBtn = document.getElementById('closeProModalBtn');
+    let proModalReturnFocus = null;
+    function openProModal() {
+      proModalReturnFocus = document.activeElement;
+      proModal.classList.add('open');
+      closeProModalBtn.focus();
+    }
+    function closeProModal() {
+      if (!proModal.classList.contains('open')) return;
+      proModal.classList.remove('open');
+      if (proModalReturnFocus && typeof proModalReturnFocus.focus === 'function') proModalReturnFocus.focus();
+      proModalReturnFocus = null;
+    }
+    function trapFocus(container, e) {
+      const items = [...container.querySelectorAll('button:not([disabled]):not([hidden]), a[href], input:not([disabled])')];
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    document.getElementById('openProModalBtn').onclick = openProModal;
+    closeProModalBtn.onclick = closeProModal;
     proModal.onclick = (e) => {
-      if (e.target === proModal) proModal.classList.remove('open');
+      if (e.target === proModal) closeProModal();
     };
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') proModal.classList.remove('open');
+      if (!proModal.classList.contains('open')) return;
+      if (e.key === 'Escape') closeProModal();
+      else if (e.key === 'Tab') trapFocus(proModal, e);
     });
 
     // Kept in memory too, so a token typed in still applies on the next
     // (re)join when the browser refuses to store it.
     let proToken = storageGet('darkp2p_token') || '';
     proTokenEl.value = proToken;
+    // The token is read on every join, so applying it means rejoining. The same
+    // happens whether or not the browser lets the page store it; only the
+    // message about keeping it differs.
     document.getElementById('saveTokenBtn').onclick = () => {
       proToken = proTokenEl.value.trim();
       if (proToken) {
         log(storageSet('darkp2p_token', proToken)
-          ? 'Pro token saved. Reload to apply.'
+          ? 'Pro token saved.'
           : 'This browser blocks site storage, so the token is kept for this tab only (a reload loses it).', 'ok');
-        if (!storageGet('darkp2p_token')) rejoinRoom('Rejoining the room to apply the Pro token...');
       } else {
         storageRemove('darkp2p_token');
         log('Pro token cleared.');
       }
+      applyOnNextJoin(proToken ? 'Rejoining the room to apply the Pro token...' : 'Rejoining the room without the Pro token...',
+        'The token applies when the transfer ends and the room is next joined.');
     };
 
     // The link is the key to the room: anything that can read the clipboard
@@ -1669,6 +1707,13 @@
     const RELAY_CTRL_RESERVE = 1024;
     const OPFS_TEMP_PREFIX = 'darkp2p-';
     const OPFS_STALE_MS = 24 * 3600 * 1000;
+    // A finished download's temp file is kept until a later page load, and at
+    // least this long, because the browser reads it while saving the download.
+    const OPFS_DONE_GRACE_MS = 3600 * 1000;
+    const OPFS_DONE_MAX = 64;
+    const OPFS_DONE_KEY = 'darkp2p_opfs_done'; // localStorage: [{name, at}]
+    // Left free in the origin's storage quota when receiving to it.
+    const OPFS_HEADROOM_BYTES = 1024 * 1024;
 
     // Delay before signaling reconnect attempt `attempt` (0-based): 1 s doubling to a
     // 30 s cap, with +-20 % jitter so many clients do not reconnect in lockstep.
@@ -1750,6 +1795,29 @@
     function isStaleTempName(name, now) {
       const m = /^darkp2p-(\d{1,15})-[a-z0-9]+$/.exec(name);
       return Boolean(m) && now - Number(m[1]) > OPFS_STALE_MS;
+    }
+
+    // The finished-download list (localStorage) on a page load: which temp files
+    // to remove now and which entries to keep for a later load. Entries that are
+    // malformed or not our temp names are dropped without touching any file.
+    function planFinishedTemps(list, now) {
+      const remove = [];
+      const keep = [];
+      if (!Array.isArray(list)) return { remove, keep };
+      for (const entry of list.slice(-OPFS_DONE_MAX)) {
+        if (!entry || typeof entry.name !== 'string' || !Number.isFinite(entry.at)) continue;
+        if (!/^darkp2p-(\d{1,15})-[a-z0-9]+$/.test(entry.name)) continue;
+        if (now - entry.at >= OPFS_DONE_GRACE_MS) remove.push(entry.name);
+        else keep.push({ name: entry.name, at: entry.at });
+      }
+      return { remove, keep };
+    }
+
+    // Whether an origin-storage estimate leaves room for `size` more bytes.
+    // An estimate the browser does not give counts as room.
+    function storageHasRoom(estimate, size) {
+      if (!estimate || !Number.isFinite(estimate.quota) || !Number.isFinite(estimate.usage)) return true;
+      return estimate.quota - estimate.usage >= size + OPFS_HEADROOM_BYTES;
     }
     // ==END darkp2p-framing==
 
@@ -2189,12 +2257,26 @@
     // Leaves and rejoins the room on a new signaling connection. The server then
     // pairs both peers afresh, so each side renegotiates from its current settings.
     let rejoining = false;
-    function rejoinRoom(message) {
+    function rejoinRoom(message, { closeTunnel = false } = {}) {
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       log(message);
+      // A direct tunnel survives a re-pair (see 'ready'); close it when the
+      // reason for rejoining is that it was negotiated under other settings.
+      if (closeTunnel) cleanupPeer();
       rejoining = true;
       ws.close();
       return true;
+    }
+
+    // A setting read at join time changed. With a peer and no transfer running,
+    // rejoin now; otherwise say when it applies.
+    function applyOnNextJoin(rejoinMessage, laterMessage) {
+      if (myRole === null || !ws || ws.readyState !== WebSocket.OPEN) return;
+      if (tx || rx) {
+        log(laterMessage);
+        return;
+      }
+      rejoinRoom(rejoinMessage, { closeTunnel: true });
     }
 
     document.getElementById('forceWsRelay').onchange = (e) => {
@@ -2210,6 +2292,33 @@
       if (transportMode === 'ws' && myRole !== null && typeof RTCPeerConnection !== 'undefined') {
         rejoinRoom('Leaving the WebSocket relay to try direct P2P — your IP will be visible to the peer. ' +
           'Reconnecting...');
+      }
+    };
+
+    // As Android's setPolicy: "Hide my IP" changed in an open room.
+    document.getElementById('hideIpToggle').onchange = (e) => {
+      if (myRole === null) return; // the next 'ready' reads the box anyway
+      const hideIp = e.target.checked;
+      const forceWs = document.getElementById('forceWsRelay').checked;
+      const webRtc = typeof RTCPeerConnection !== 'undefined';
+      if (hideIp) {
+        if (localIpSignaled) {
+          log('Your IP address was already shared with this peer, and that cannot be taken back. ' +
+            'Hide my IP applies to the connection from now on.', 'err');
+        }
+        // On the relay the peer never sees our address; nothing to change.
+        if (transportMode === 'ws') return;
+        if (pc && !pcHidesIp) {
+          rejoinRoom(relayEnabled
+            ? 'Reconnecting through the Pro TURN relay to hide your IP...'
+            : 'Reconnecting through the encrypted WebSocket relay to hide your IP (no Pro token for TURN)...',
+          { closeTunnel: true });
+        }
+        return;
+      }
+      if (forceWs || !webRtc) return;
+      if (transportMode === 'ws' || (pc && pcHidesIp)) {
+        rejoinRoom('Hide my IP is off: reconnecting to try direct P2P — your IP will be visible to the peer.', { closeTunnel: true });
       }
     };
 
@@ -2370,7 +2479,32 @@
         declineForSize(state);
         return;
       }
+      if (state.saveMode === 'opfs') {
+        const room = await opfsHasRoom(meta.size);
+        if (rx !== state) return;
+        if (!room) {
+          declineForSpace(state);
+          return;
+        }
+      }
       showOffer(state);
+    }
+
+    async function opfsHasRoom(size) {
+      try {
+        return storageHasRoom(await navigator.storage?.estimate?.(), size);
+      } catch {
+        return true;
+      }
+    }
+
+    function declineForSpace(state) {
+      const { meta } = state.machine;
+      state.machine.decline();
+      rxReply(state, { type: 'decline', reason: 'size' });
+      log(`Declined ${meta.name} (${mb(meta.size)} MB): not enough free space in this browser's storage. ` +
+        'Free some space, or use a browser that can save straight to a file you choose.', 'err');
+      endRx(state);
     }
 
     function declineForSize(state) {
@@ -2405,9 +2539,16 @@
       declineBtn.onclick = () => declineRx(state);
       row.append(acceptBtn, declineBtn);
       box.append(text, row);
+      // Read out as one unit when it takes focus; Tab then reaches Accept.
+      box.setAttribute('role', 'group');
+      box.setAttribute('aria-label', 'Incoming file offer');
+      box.tabIndex = -1;
       dropzone.after(box);
       state.offerEl = box;
       log(`Incoming offer: ${meta.name} (${mb(meta.size)} MB). Accept or decline below.`);
+      // Not while the user is typing somewhere: the log line announces it.
+      const active = document.activeElement;
+      if (!active || !['INPUT', 'TEXTAREA'].includes(active.tagName)) box.focus();
     }
 
     // Chooses where the file goes: the save picker (opened by this click), else OPFS,
@@ -2434,6 +2575,14 @@
         if (rx !== state) {
           await discardStorage(state);
           return;
+        }
+        if (state.saveMode === 'opfs') {
+          const room = await opfsHasRoom(meta.size);
+          if (rx !== state) return;
+          if (!room) {
+            declineForSpace(state);
+            return;
+          }
         }
       }
 
@@ -2507,13 +2656,12 @@
         a.download = meta.name;
         a.click();
 
-        // The download keeps its own copy; the OPFS temp file is removed after a minute.
-        const { opfsRoot, opfsName } = state;
+        // The browser may still be reading the OPFS temp file while it saves the
+        // download, which can take long for a big file. So it is not removed on a
+        // timer: a later page load removes it (cleanupStaleOpfs).
+        if (state.opfsName) markTempFinished(state.opfsName);
         state.opfsRoot = state.opfsName = null;
-        setTimeout(() => {
-          URL.revokeObjectURL(url);
-          if (opfsRoot && opfsName) opfsRoot.removeEntry(opfsName).catch(() => {});
-        }, 60_000);
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
       }
 
       state.machine.complete();
@@ -2752,13 +2900,15 @@
 
       const hideIp = document.getElementById('hideIpToggle').checked;
       if (hideIp && !relayEnabled) {
-        log('IP masking blocked: requires an active Pro TURN token.', 'err');
-        setDropEnabled(false, 'PRO TOKEN REQUIRED TO HIDE IP');
-        updateStatusBadges('closed');
+        // No TURN without Pro: the WebSocket relay keeps our address from the peer too.
+        log('Hide my IP without a Pro token: using the encrypted WebSocket relay instead of TURN ' +
+          '(50 MB per room; Pro raises it to 500 MB and unlocks TURN).');
+        activateWsFallback(true);
         return;
       }
 
       cleanupPeer();
+      pcHidesIp = hideIp;
       pc = new RTCPeerConnection({
         ...iceConfig,
         iceTransportPolicy: hideIp ? 'relay' : 'all',
@@ -3191,7 +3341,26 @@
         }
         for (const name of stale) await root.removeEntry(name).catch(() => {});
         if (stale.length) log(`Removed ${stale.length} leftover temporary file(s) from an earlier visit.`);
+        const { remove, keep } = planFinishedTemps(readFinishedTemps(), now);
+        for (const name of remove) await root.removeEntry(name).catch(() => {});
+        if (keep.length) storageSet(OPFS_DONE_KEY, JSON.stringify(keep));
+        else storageRemove(OPFS_DONE_KEY);
       } catch {}
+    }
+
+    function readFinishedTemps() {
+      try {
+        return JSON.parse(storageGet(OPFS_DONE_KEY) || '[]');
+      } catch {
+        return [];
+      }
+    }
+    // Without site storage the file stays until the stale-file sweep (a day later).
+    function markTempFinished(name) {
+      const list = readFinishedTemps();
+      const entries = (Array.isArray(list) ? list : []).filter((e) => e && e.name !== name);
+      entries.push({ name, at: Date.now() });
+      storageSet(OPFS_DONE_KEY, JSON.stringify(entries.slice(-OPFS_DONE_MAX)));
     }
 
     if (pageUnsupported) setDropEnabled(false, 'THIS BROWSER CANNOT RUN DARKP2P');
@@ -3213,16 +3382,69 @@
       if (e.target.files[0]) sendFile(e.target.files[0]);
       fileInput.value = '';
     };
-    dropzone.ondragover = (e) => {
+    dropzone.onkeydown = (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
-      if (!fileInput.disabled) dropzone.classList.add('active');
+      dropzone.onclick();
     };
-    dropzone.ondragleave = () => dropzone.classList.remove('active');
-    dropzone.ondrop = (e) => {
+
+    // A file dropped anywhere on the page counts as dropped on the box. Without
+    // this the browser would open it in the tab and end the session.
+    const isFileDrag = (e) => Boolean(e.dataTransfer) && [...(e.dataTransfer.types || [])].includes('Files');
+    window.addEventListener('dragover', (e) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = fileInput.disabled ? 'none' : 'copy';
+      if (!fileInput.disabled) dropzone.classList.add('active');
+    });
+    window.addEventListener('dragleave', (e) => {
+      // relatedTarget is null when the drag leaves the window.
+      if (!e.relatedTarget) dropzone.classList.remove('active');
+    });
+    window.addEventListener('drop', (e) => {
+      if (!isFileDrag(e)) return;
       e.preventDefault();
       dropzone.classList.remove('active');
-      if (!fileInput.disabled && e.dataTransfer.files[0]) sendFile(e.dataTransfer.files[0]);
-    };
+      const file = e.dataTransfer.files[0];
+      if (!file) return;
+      if (fileInput.disabled) {
+        log('Not sent: files can be sent once the peer\'s key is verified.', 'err');
+        return;
+      }
+      sendFile(file);
+    });
+
+    // Closing or reloading the tab mid-transfer ends it: ask first.
+    let leavingConfirmed = false;
+    window.addEventListener('beforeunload', (e) => {
+      if (leavingConfirmed || (!tx && !rx)) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
+
+    // A link pasted into the address bar of an open tab only changes the
+    // fragment, which reloads nothing. Join its room by reloading: the page
+    // reads the link on load and removes it from the address bar again.
+    window.addEventListener('hashchange', () => {
+      const next = parseRoomFragment(location.hash.slice(1));
+      const stripHash = () => history.replaceState(null, '', `${location.pathname}${location.search}`);
+      if (!next) {
+        if (location.hash.length > 1) log('That is not a DarkP2P room link; staying in this room.', 'err');
+        stripHash();
+        return;
+      }
+      if (next.roomId.toLowerCase() === roomId.toLowerCase() && sameBytes(next.keyBytes, keyBytes)) {
+        stripHash();
+        return;
+      }
+      if ((tx || rx) && !window.confirm('Opening the new link stops the transfer in progress. Continue?')) {
+        stripHash();
+        log('Stayed in this room; the new link was not opened.');
+        return;
+      }
+      leavingConfirmed = true;
+      location.reload();
+    });
 
     // Payment details injected by the server at boot (checkout on/off and
     // prices, TIP_XMR_ADDRESS, TIP_BTC_ADDRESS). Anything unset stays hidden.

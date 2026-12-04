@@ -153,3 +153,55 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Open questions:**
   1. The safety number does not help against someone who has the real link *and* controls the signaling server: they can join both seats with the real key and pass every frame through. The security page and README say so.
   2. The badge says *reload both sides* after a one-sided renewal. A transport switch makes both sides send a new hello, so both reveal fresh nonces. How often a one-sided renewal happens in practice has not been measured. Answering every new peer hello with a fresh hello of our own would remove it, at the cost of more renewals.
+
+### Phase 3: Web reliability and accessibility (2026-12-04)
+- **Tasks:** 3.A–3.F. Track D decisions D-1 to D-6 were all accepted with their defaults (user, 2026-12-04), and `PLAN.md` D.5 now records that.
+- **Files changed:**
+  - `public/index.html`, `public/how-it-works.html`, `public/security.html`, `README.md` (Hide my IP).
+  - `docs/improvements/PLAN.md`.
+  - `test/helpers/page.mjs`: `setAttribute`, `focus`, `activeElement`, `location.reload`, `pasteHash`, `window.confirm`, `blockStorage`, `setHideIp`, window drag events, and `localStore`.
+  - `test/interop/chromium.mjs`: keyboard helpers.
+  - `test/reliability.test.mjs` (new), `test/browser.test.mjs` (new).
+- **Start gate:** `npm run check` PASS, `npm test` 217/217 PASS, `npm run check:compose` PASS.
+- **3.A drops:**
+  - The window handles `dragover`/`drop` for file drags only. Dragged text and links are left to the browser.
+  - A file dropped anywhere is sent like one dropped on the box. Before the key is verified it is refused with a log line instead of opening in the tab.
+  - The box's own drag handlers were folded into these.
+- **3.B leaving:** `beforeunload` asks while a send or receive is in progress, the receive including the offer stage. A leave confirmed through 3.C is not asked about twice.
+- **3.C pasted links:**
+  - On `hashchange` with a valid link to another room, the page reloads. The load path from Phase 1 reads the link and removes it from the address bar again, so all state starts clean.
+  - The same room (any case) or a fragment that is not a room link is removed from the address bar, and the page stays.
+  - During a transfer the page asks first. Declining keeps the room and removes the pasted fragment.
+- **3.D OPFS and space:**
+  - A finished OPFS download is no longer removed after 60 s. Its name goes on a list in `localStorage` (`darkp2p_opfs_done`, at most 64 entries). A later page load in any tab removes the listed files that finished more than an hour ago (`OPFS_DONE_GRACE_MS`); the hour protects a download another tab is still saving.
+  - Without site storage, the existing 24 h stale-file sweep removes it.
+  - Before an OPFS receive is offered, and again when Accept falls back to OPFS, `navigator.storage.estimate()` must show room for the file plus 1 MB. Otherwise the page declines with `size` and releases the prepared temp file.
+  - With a save picker no check is possible: the disk is outside the browser's quota.
+- **3.E settings and token:**
+  - Hide my IP mid-room follows Android's `setPolicy`:
+    - On: a non-relay WebRTC tunnel is closed and the room rejoined, and the page warns if the address was already shared.
+    - Off: a relay or TURN-only connection is rejoined to try direct, with a warning that the address will show.
+    - Without a peer the next pairing reads the box, so nothing happens.
+  - **Behaviour change:** Hide my IP without Pro now uses the WebSocket relay instead of refusing to connect, as Android does and as Track D requires. The label, FAQ, README, how-it-works and security pages say so.
+  - Saving or clearing a token always rejoins the room when a peer is there, whether or not storage works. During a transfer it says the token applies at the next join instead of cutting the transfer off.
+- **3.F accessibility:**
+  - The drop zone is `role="button"`, `tabindex="0"`, labelled by its text, with `aria-disabled` kept in step. Enter and Space open the picker.
+  - `:focus-visible` outlines.
+  - The log is `role="log"` with `aria-live="polite"`.
+  - An offer is a labelled group that takes focus (not while the user is typing in a field); Tab then reaches Accept.
+  - The Pro dialog focuses its close button, traps Tab and Shift+Tab, and returns focus on Escape, close or a backdrop click. The close button is labelled.
+  - `shareUrl`, `proToken` and both progress bars are labelled.
+- **Tests:**
+  - 10 in `reliability.test.mjs`: pure OPFS-list and quota helpers; window drops; the leave warning; pasted links (same room, junk, a new room, during a transfer with the question declined and accepted); the OPFS download kept and later swept; the decline for space; Hide my IP without Pro and toggled mid-room; the token rejoin with and without storage, and during a transfer; keyboard and focus hooks and the markup.
+  - Against the previous page the file fails to load (the new pure helpers are missing).
+  - 2 in `browser.test.mjs`, in real headless Chromium: a file sent and accepted with the keyboard only, and the Pro dialog's focus trap and return. They are skipped where Playwright is missing; CI adds it in Phase 6.C.
+  - The keyboard send waits until the drop zone is enabled and retries Enter. Under load a slow WebRTC attempt can fall back to the relay and briefly disable the box, and a stress run (5 copies at once) showed one miss before this change and none after.
+- **Verified in headless Chromium** (scratch script): pasting a new room link into an open tab joined that room with no fragment left in the URL; a junk fragment was refused and the room kept; no page errors.
+- **End gate:**
+  - `npm run check` PASS.
+  - `npm test` 229/229 PASS, including the Chromium tests.
+  - `npm run check:compose` PASS.
+- **SKIPPED:** `./gradlew check`, because `android/` is unchanged.
+- **Open questions:**
+  1. Windows 11 and some Linux desktops deliver drags from certain apps without `'Files'` in `types` until the drop. Those are left to the browser, as before.
+  2. The OPFS grace time (1 h) is a guess at how long a browser can take to copy a very large file out. A file that big still takes up the origin's quota until a later visit.

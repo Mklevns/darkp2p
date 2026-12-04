@@ -134,7 +134,7 @@ coturn binds no port below 1024, but it keeps `NET_BIND_SERVICE` because the ima
 
 * **IP Exposure:** Direct WebRTC P2P connections expose each peer's IP address to the other peer during ICE/NAT traversal. There are three ways to avoid it, and each protects only the peer who uses it:
   * *Force WebSocket relay*, ticked before the peer joins: the browser never starts WebRTC. The relay's size cap applies.
-  * *Hide my IP from peer* (needs a Pro token): the browser offers only TURN routes.
+  * *Hide my IP from peer*: with a Pro token the browser offers only TURN routes; without one the room uses the encrypted WebSocket relay (within the free relay budget).
   * A VPN or Tor Browser: the peer and the server see the VPN's or Tor's address.
 * **What the server sees:** peers' IP addresses (used only for rate limiting, as a salted hash, and never logged), room IDs, join and leave times, the WebRTC setup messages and, in relay mode, the size and timing of encrypted frames. It never has the link secret. A visitor cannot verify what a running server logs.
 * **Accounts and payments:** there are no accounts. A Pro token is bought through a third-party payment processor (NOWPayments), which keeps its own records.
@@ -489,7 +489,7 @@ console.log(`${exp}.${sig}`);
 
 To sell tokens automatically with crypto payments, set `NOWPAYMENTS_API_KEY` and `NOWPAYMENTS_IPN_SECRET`. See **Pro payments and claims** above.
 
-With a Pro token, either peer can tick *Hide my IP from peer*. This forces TURN-only ICE (`iceTransportPolicy: "relay"`), so the other side sees coturn's address instead of yours; without TURN the page refuses rather than fall back to a direct connection. *Force WebSocket relay* skips WebRTC entirely and relays the encrypted frames through the server, within the room's relay budget. Unticking it while on the relay leaves and rejoins the room, so both peers negotiate again and can connect directly (which shows each peer the other's IP).
+Either peer can tick *Hide my IP from peer*. With a Pro token this forces TURN-only ICE (`iceTransportPolicy: "relay"`), so the other side sees coturn's address instead of yours. Without TURN the page uses the WebSocket relay instead, as the Android app does; it never falls back to a direct connection. Changing the box in an open room rejoins it under the new setting (and says so), unless the change makes no difference, such as turning it on while already on the relay. *Force WebSocket relay* skips WebRTC entirely and relays the encrypted frames through the server, within the room's relay budget. Unticking it while on the relay leaves and rejoins the room, so both peers negotiate again and can connect directly (which shows each peer the other's IP).
 
 **Relay limits in practice.** A frame over the room's cap is dropped, not relayed, and both peers get one `relay-limit-exceeded` notice; the socket stays open, and only a sender that goes on for another 8 MB is closed. A room with less than 4 KB of budget left does not start the relay at all and holds no relay slot; the page says the budget is used up instead of attempting a key handshake. The page's reconnect back-off resets only after a signaling connection has stayed up for 10 s.
 

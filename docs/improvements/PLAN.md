@@ -77,7 +77,7 @@ The review found that one client can make the server run out of memory. Every ro
   * Remove the OPFS temp file on the next page load (the existing stale-file sweep) instead of after a fixed 60 s, which can cut off a large download.
   * Check `navigator.storage.estimate()` before accepting, and decline with `size` when the file cannot fit.
 * **3.E Feedback on settings and tokens.**
-  * Changing "Hide my IP" mid-room says what happens, or rejoins, as Android does.
+  * Changing "Hide my IP" mid-room says what happens, or rejoins, as Android does. Without a Pro token, Hide my IP uses the WebSocket relay instead of refusing to connect, also as Android does.
   * Saving a Pro token behaves the same whether or not storage works.
 * **3.F Accessibility.**
   * The drop zone becomes a focusable button (keyboard opens the file picker).
@@ -416,7 +416,9 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * An updater end-to-end test against a local copy of the layout: it updates n−1 to n, and refuses a bad signature, a downgrade and a truncated file.
   * Caddy's memory measured during 50 parallel 15 MB downloads and recorded in PROGRESS.
 
-## D.5 Open product and release decisions
+## D.5 Product and release decisions
+
+**Decided (user, 2026-12-04):** all six defaults below were accepted. They are what Track D builds; reopening one needs a new decision recorded here.
 
 * **D-1 Tor: embedded Arti or an external proxy in v1.** *Default:* an external SOCKS5h proxy in v1, auto-detecting `9050` (tor daemon) and `9150` (Tor Browser), with a field for another port. Arti stays behind a build feature until its onion-service client is proven against this server. It would add about 10 MB and a second Tor implementation to keep updated.
 * **D-2 Windows code signing.** Azure Trusted Signing or an OV certificate, or unsigned with checksums and minisign. *Default:* unsigned for the beta, with the SmartScreen steps on the download page. Buy signing before 1.0, because unsigned installers keep warning until they build reputation.

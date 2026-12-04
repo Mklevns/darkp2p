@@ -246,7 +246,7 @@
       <p>You can avoid it in three ways:</p>
       <ul>
         <li><strong>Force WebSocket relay.</strong> Tick it before your peer joins. Your browser then never starts WebRTC, and your peer only ever talks to the server. The relay's size and speed limits apply.</li>
-        <li><strong>Hide my IP from peer</strong> (needs a Pro token). Your browser offers only TURN routes.</li>
+        <li><strong>Hide my IP from peer</strong>. With a Pro token your browser offers only TURN routes; without one, the room uses the WebSocket relay.</li>
         <li><strong>A VPN or <a href="/tor">Tor Browser</a>.</strong> Your peer and the server see the VPN's or Tor's address.</li>
       </ul>
       <p>Each of these protects only the peer who uses it. If your peer connects normally, their browser may still send its addresses.</p>

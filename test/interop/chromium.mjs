@@ -54,6 +54,7 @@ export async function loadChromiumPage({ port, hash, forceWsRelay }) {
     }
   };
   const button = (text) => page.locator('.offer button', { hasText: text }).first();
+  const activeId = () => page.evaluate(() => document.activeElement?.id || '');
 
   return {
     waitForLog: (re, timeoutMs) => waitFor(async () => (await logs()).some((l) => re.test(l.text)), `log ${re}`, timeoutMs),
@@ -96,6 +97,35 @@ export async function loadChromiumPage({ port, hash, forceWsRelay }) {
     async clickDropzone() {
       await page.click('#dropzone');
     },
+    // Keyboard only: Tab to the drop zone, Enter opens the file picker.
+    async keyboardSend({ name, bytes, mime }) {
+      for (let i = 0; i < 60 && (await activeId()) !== 'dropzone'; i++) await page.keyboard.press('Tab');
+      if ((await activeId()) !== 'dropzone') throw new Error('Tab never reached the drop zone');
+      // A session renewal (e.g. a slow WebRTC attempt falling back to the relay)
+      // disables the box for a moment; Enter does nothing then, as a click would.
+      for (let attempt = 1; ; attempt++) {
+        await waitFor(() => page.$eval('#fileInput', (e) => !e.disabled), 'the drop zone enabled', 20_000);
+        try {
+          const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.keyboard.press('Enter')]);
+          await chooser.setFiles({ name, mimeType: mime, buffer: bytes });
+          return;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+        }
+      }
+    },
+    // Keyboard only: the offer has focus; Tab reaches Accept, Enter presses it.
+    async keyboardAccept(timeoutMs = 10_000) {
+      await waitFor(() => page.evaluate(() => Boolean(document.activeElement?.closest('.offer'))), 'focus on the offer', timeoutMs);
+      await page.keyboard.press('Tab');
+      const text = await page.evaluate(() => document.activeElement?.textContent);
+      if (text !== 'Accept') throw new Error(`Tab from the offer reached "${text}", not Accept`);
+      await page.keyboard.press('Enter');
+    },
+    activeId,
+    isFocusInside: (selector) => page.evaluate((sel) => Boolean(document.activeElement?.closest(sel)), selector),
+    press: (key) => page.keyboard.press(key),
+    focus: (selector) => page.focus(selector),
     async close() {
       await context.close();
     },

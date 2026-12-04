@@ -76,6 +76,8 @@ class FakeElement {
     this.style = {};
     this.scrollTop = 0;
     this.scrollHeight = 0;
+    this.tabIndex = 0;
+    this.attributes = new Map();
     const classes = new Set();
     this.classList = {
       add: (c) => classes.add(c),
@@ -136,6 +138,9 @@ class FakeElement {
     return out;
   }
 
+  setAttribute(name, value) { this.attributes.set(name, String(value)); }
+  getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
+  focus() { this.#page.activeElement = this; }
   querySelector() { return null; }
   closest() { return null; }
   click() {}
@@ -253,7 +258,7 @@ export function createFakeRtcNet() {
 // 'back_forward'). `navigator` stands in for the browser's (clipboard, share).
 export function loadPage({ port, hash = '', search = '', lazyLocation = false, forceWsRelay = false,
   hideIp = false, rtc = null, storage = {}, noSubtle = false, noWebSocket = false,
-  session = new Map(), navigationType = 'navigate', navigator = {} }) {
+  session = new Map(), navigationType = 'navigate', navigator = {}, blockStorage = false }) {
   const page = {
     logs: [],        // { text, cls } in order
     events: [],      // log lines, drop enable/disable and label changes, in order
@@ -296,7 +301,9 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     querySelector: (sel) => el(`query:${sel}`),
     querySelectorAll: () => [],
     addEventListener() {},
+    get activeElement() { return page.activeElement; },
   };
+  page.activeElement = null;
 
   let currentHash = hash;
   let currentSearch = search;
@@ -316,6 +323,13 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     },
     get href() { return `${this.origin}${this.pathname}${currentSearch}${currentHash}`; },
     assign() {},
+    reload() { page.reloads += 1; },
+  };
+  page.reloads = 0;
+  // A link pasted into the address bar: the fragment changes, then 'hashchange'.
+  page.pasteHash = (h) => {
+    currentHash = h;
+    page.windowListeners.get('hashchange')?.({});
   };
   page.hashAssignments = [];
   page.historyCalls = [];
@@ -343,7 +357,10 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     getEntriesByType: (type) => (type === 'navigation' ? [{ type: navigationType }] : []),
   };
   const store = new Map(Object.entries(storage));
-  const localStorage = {
+  page.localStore = store;
+  // blockStorage: as a browser that refuses site storage (every call throws).
+  const blocked = () => { throw new Error('SecurityError'); };
+  const localStorage = blockStorage ? { getItem: blocked, setItem: blocked, removeItem: blocked } : {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => { store.set(k, String(v)); },
     removeItem: (k) => { store.delete(k); },
@@ -411,7 +428,13 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   const RTC = rtc ? rtc.makeClass(page) : undefined;
   // What the page registered on window ('error', 'unhandledrejection').
   page.windowListeners = new Map();
-  const window = { addEventListener: (type, fn) => page.windowListeners.set(type, fn) };
+  // window.confirm answers page.confirmAnswer (default yes) and records the question.
+  page.confirms = [];
+  page.confirmAnswer = true;
+  const window = {
+    addEventListener: (type, fn) => page.windowListeners.set(type, fn),
+    confirm: (msg) => { page.confirms.push(msg); return page.confirmAnswer; },
+  };
   const pageCrypto = noSubtle
     ? { getRandomValues: (a) => globalThis.crypto.getRandomValues(a) }
     : globalThis.crypto;
@@ -445,6 +468,17 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   page.setForceWsRelay = (checked) => {
     el('forceWsRelay').checked = checked;
     el('forceWsRelay').onchange({ target: el('forceWsRelay') });
+  };
+  page.setHideIp = (checked) => {
+    el('hideIpToggle').checked = checked;
+    el('hideIpToggle').onchange({ target: el('hideIpToggle') });
+  };
+  // A drag event as the window sees it. `types` 'Files' for a file drag.
+  page.windowEvent = (type, { files = [], types = files.length ? ['Files'] : [], relatedTarget = null } = {}) => {
+    const e = { prevented: false, relatedTarget, dataTransfer: { types, files, dropEffect: '' }, returnValue: undefined };
+    e.preventDefault = () => { e.prevented = true; };
+    page.windowListeners.get(type)?.(e);
+    return e;
   };
   page.offerButton = (text) => {
     for (const box of page.inserted) {
