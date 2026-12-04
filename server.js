@@ -106,6 +106,20 @@ const MAX_ONION_CONNS_PER_WINDOW = 120;
 const MSG_WINDOW_MS = 10_000;
 const MAX_MSGS_PER_WINDOW = 120; // JSON control messages only
 const MAX_CANDIDATES_PER_PEER = 200; // ICE candidates per socket, per peer pairing
+// Forwarded signaling is small in practice: one offer or answer of a few KB
+// per pairing, candidates of a few hundred bytes. These caps bound what one
+// pairing can push into its peer's queue.
+const MAX_SDP_BYTES = 32 * 1024; // one offer or answer
+const MAX_SDP_PER_PEER = 20; // offers and answers per socket, per peer pairing
+const MAX_CANDIDATE_BYTES = 2048; // candidate, sdpMid and usernameFragment together
+// A receiver with this much queued is not reading: every JSON message to it is
+// refused and it is terminated, so its queue cannot pin our RAM. Well above
+// the relay's own pause threshold (RELAY_HIGH_WATER), which a working
+// receiver stays near.
+const SIGNAL_QUEUE_CAP = 2 * 1024 * 1024;
+// A socket that has not sent a join by then is closed. Any join counts, even
+// one refused as full or invalid: the page keeps its socket after "full".
+const JOIN_TIMEOUT_MS = envInt('JOIN_TIMEOUT_MS', 15_000, 1000, 120_000);
 const CLAIM_WINDOW_MS = 60_000;
 const MAX_CLAIMS_PER_WINDOW = 30;
 const MAX_ONION_CLAIMS_PER_WINDOW = 120;
@@ -1378,7 +1392,15 @@ function onUpgrade(req, socket, head) {
 for (const srv of listeners) srv.on('upgrade', onUpgrade);
 
 function sendJson(ws, obj) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  if (ws.readyState !== WebSocket.OPEN) return;
+  if (ws.bufferedAmount > SIGNAL_QUEUE_CAP) {
+    // Not reading: a graceful close could not complete either, so terminate
+    // and free the queue now. 'close' then runs cleanupSocket as usual.
+    stats.stalls += 1;
+    ws.terminate();
+    return;
+  }
+  ws.send(JSON.stringify(obj));
 }
 
 function otherPeer(room, ws) {
@@ -1535,6 +1557,7 @@ function sanitizeSignal(msg) {
 }
 
 function handleJoin(ws, msg) {
+  clearJoinTimer(ws);
   if (ws.room) return;
   if (typeof msg.room !== 'string' || !ROOM_ID_RE.test(msg.room)) {
     sendJson(ws, { type: 'error', reason: 'invalid-room' });
@@ -1558,11 +1581,13 @@ function handleJoin(ws, msg) {
   ws.roomId = roomId;
 
   ws.candidateCount = 0;
+  ws.sdpCount = 0;
   if (room.peers.size !== 2) return;
 
-  // New pairing: both peers start a fresh ICE candidate budget.
+  // New pairing: both peers start a fresh ICE candidate and SDP budget.
   for (const peer of room.peers) {
     peer.candidateCount = 0;
+    peer.sdpCount = 0;
     peer.overCapBytes = 0;
   }
   room.isPro = [...room.peers].some((p) => p.isPro);
@@ -1608,9 +1633,30 @@ function handleControlMessage(ws, data) {
   if (!clean) return;
 
   if (clean.type === 'candidate') {
+    const c = clean.candidate;
+    const size =
+      Buffer.byteLength(c.candidate) +
+      Buffer.byteLength(c.sdpMid ?? '') +
+      Buffer.byteLength(c.usernameFragment ?? '');
+    if (size > MAX_CANDIDATE_BYTES) {
+      ws.close(1008, 'candidate-too-large');
+      return;
+    }
     ws.candidateCount += 1;
     if (ws.candidateCount > MAX_CANDIDATES_PER_PEER) {
       ws.close(1008, 'too-many-candidates');
+      return;
+    }
+  }
+
+  if (clean.type === 'offer' || clean.type === 'answer') {
+    if (Buffer.byteLength(clean[clean.type].sdp) > MAX_SDP_BYTES) {
+      ws.close(1008, 'sdp-too-large');
+      return;
+    }
+    ws.sdpCount += 1;
+    if (ws.sdpCount > MAX_SDP_PER_PEER) {
+      ws.close(1008, 'too-many-sdp');
       return;
     }
   }
@@ -1652,6 +1698,7 @@ function leaveRoom(ws) {
     // The peer may have been paused waiting on this socket's queue.
     setBackpressured(peer, false);
     peer.candidateCount = 0;
+    peer.sdpCount = 0;
     peer.overCapBytes = 0;
     updatePause(peer);
     sendJson(peer, { type: 'peer-left' });
@@ -1661,9 +1708,16 @@ function leaveRoom(ws) {
   ws.roomId = null;
 }
 
+function clearJoinTimer(ws) {
+  if (ws.joinTimer === null) return;
+  clearTimeout(ws.joinTimer);
+  ws.joinTimer = null;
+}
+
 function cleanupSocket(ws) {
   if (ws.cleanedUp) return;
   ws.cleanedUp = true;
+  clearJoinTimer(ws);
   if (ws.throttleTimer !== null) {
     clearTimeout(ws.throttleTimer);
     ws.throttleTimer = null;
@@ -1682,10 +1736,16 @@ wss.on('connection', (ws) => {
   ws.backpressured = false;
   ws.backpressuredSince = 0;
   ws.candidateCount = 0;
+  ws.sdpCount = 0;
   ws.overCapBytes = 0;
   ws.throttleTimer = null;
   ws.bucket = 0;
   ws.bucketAt = 0;
+  // Until the first join message, whatever it asks for.
+  ws.joinTimer = setTimeout(() => {
+    ws.joinTimer = null;
+    ws.close(1008, 'join-timeout');
+  }, JOIN_TIMEOUT_MS);
 
   ws.on('pong', () => {
     ws.isAlive = true;
