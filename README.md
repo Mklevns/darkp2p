@@ -4,6 +4,8 @@ End-to-end encrypted peer-to-peer file transfer directly in the browser. Files s
 
 Direct transfers have no size cap set by the server. The WebSocket relay is capped per room (50 MB, 500 MB with Pro), and a browser that cannot stream to disk is limited to 512 MB.
 
+In the page: several files can be chosen or dropped at once and are offered one after another (up to 100 waiting); both sides see speed and time left; the share link can be shown as a QR code (drawn by the page itself, no image request); a tab in the background counts new offers and messages in its title and, if the user turns it on, shows a notification that names neither file nor text; and a screen wake lock is held while a file moves.
+
 Live instance: [darkp2p.com](https://darkp2p.com)
 
 ---
@@ -64,6 +66,8 @@ In each of these failure cases file selection stays disabled.
 
 The two people compare the number by voice or over a channel other than the link's. Someone who altered the link in transit and joined both rooms in the middle ends up with two sessions that show different numbers; commit-and-reveal stops them from trying nonces until the numbers match. It does not catch someone who has the real link *and* runs the signaling server: they can join with the real key and pass every frame through, and both sides then see the same number. A session renewed without a fresh hello on one side has no number (*"reload both sides"*). Vectors: the `sas` group of `test/vectors/v3.json`.
 
+**Chat (optional extension, `"caps":["chat"]`).** Short text messages inside the same encrypted session, between any two clients that both offer it (the page and the Android app do). Each side has one stream of CTRL frames per session, numbered from 0; a message is `{"type":"chat","text":…}` (1–8192 UTF-8 bytes) and its receipt is `{"type":"chat-ack","seq":n}`. Only the next number is accepted, at most 8 messages wait for a receipt, and on the relay each frame counts against the room budget. Messages live in the page only: they are not stored and never written to the log. Full rules: `docs/android/TECHNICAL_DESIGN.md` §1.10.
+
 **Transfer.** All frames of one file use one `transferId`. The sender's frames are numbered by `seq`: `meta` (`{type, name, size, mime, chunks: N}`) at `0`, data chunks `1..N`, `done` (`{type, chunks, size}`) at `N+1`, and an `abort` takes the next `seq`. The receiver's replies go under the same `transferId` and its own role, numbered `1, 2, 3, …`. The sender rejects any reply that is not the next number.
 
 ```text
@@ -118,7 +122,8 @@ coturn binds no port below 1024, but it keeps `NET_BIND_SERVICE` because the ima
 |---|---|
 | `/` | `public/index.html` (the app) |
 | `/how-it-works`, `/security`, `/tor`, `/compare`, `/abuse` | `public/<name>.html`. A trailing slash redirects (301) to the clean URL. |
-| `/og-image.png`, `/favicon.svg`, `/apple-touch-icon.png` | Same names in `public/`. |
+| `/og-image.png`, `/favicon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png` | Same names in `public/`. The PNGs are rendered from the SVGs by `scripts/render-images.mjs`. |
+| `/manifest.webmanifest` | `public/manifest.webmanifest`, so the page can be installed as an app. There is no service worker: every start loads the page from the server, as a tab does, so a cached copy can never outlive a fix. |
 | `/<key>.txt` | The IndexNow key file, `public/<32 hex>.txt`. |
 | `/robots.txt`, `/sitemap.xml` | Generated from `DOMAIN` and the `SITE_PAGES` list in `server.js`. |
 | anything else | `public/404.html` with status 404. |

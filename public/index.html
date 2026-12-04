@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#0a0c0e" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
 
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="DarkP2P" />
@@ -178,6 +179,7 @@
       cursor: pointer;
     }
     .toggle-row input { accent-color: var(--accent); }
+    .toggle-row[hidden] { display: none; }
     .link-btn {
       background: none;
       border: none;
@@ -231,9 +233,19 @@
     .cancel-btn:hover:not(:disabled) { background: var(--warn); color: #000; }
     .cancel-btn[hidden] { display: none; }
     .row button[hidden] { display: none; }
+    .qr-box { margin-top: 10px; text-align: center; }
+    .qr-box[hidden] { display: none; }
+    .qr-box canvas { max-width: 100%; height: auto; image-rendering: pixelated; background: #fff; }
+    .qr-note { font-size: 0.75rem; color: var(--muted); margin-top: 6px; }
     .badge[hidden] { display: none; }
     .rx-panel[hidden] { display: none; }
     .rx-panel progress { margin: 0 0 12px; }
+    .xfer-stats { font-size: 0.7rem; color: var(--muted); min-height: 1em; margin-top: 4px; }
+    .rx-panel .xfer-stats { margin: -8px 0 10px; }
+    .chat-log { max-height: 220px; overflow-y: auto; font-size: 0.8rem; margin-bottom: 10px; }
+    .chat-line { margin: 4px 0; white-space: pre-wrap; word-break: break-word; }
+    .chat-line.mine { color: var(--accent); }
+    .chat-line .chat-state { color: var(--muted); font-size: 0.7rem; margin-left: 6px; }
     .rx-panel .cancel-btn { margin: 0; }
     #log {
       font-size: 0.75rem;
@@ -466,6 +478,11 @@
         <button id="copyBtn">Copy</button>
         <button type="button" id="shareBtn" hidden>Share</button>
         <button type="button" id="clearClipBtn" hidden>Clear clipboard</button>
+        <button type="button" id="qrBtn" aria-expanded="false" aria-controls="qrBox">QR</button>
+      </div>
+      <div id="qrBox" class="qr-box" hidden>
+        <canvas id="qrCanvas" role="img" aria-label="QR code of the share link"></canvas>
+        <div class="qr-note">Scan it with the other device's camera. Like the link, it opens the room for whoever scans it: show it only to the person you are sending to.</div>
       </div>
       <noscript>
         <div class="noscript-note">JavaScript is turned off, so this page cannot make a link or encrypt anything. In Tor Browser the "Safest" security level turns it off: click the shield icon, choose "Standard", then reload.</div>
@@ -473,6 +490,10 @@
       <label class="toggle-row">
         <input type="checkbox" id="forceWsRelay" />
         Force WebSocket relay (mask IP from peer • 50 MB free / 500 MB Pro)
+      </label>
+      <label class="toggle-row" id="notifyRow" hidden>
+        <input type="checkbox" id="notifyToggle" />
+        Notify me when a file or message arrives while this tab is in the background
       </label>
     </div>
 
@@ -493,15 +514,26 @@
 
     <div class="box dropzone disabled" id="dropzone" role="button" tabindex="0" aria-disabled="true" aria-labelledby="dropLabel">
       <div id="dropLabel">WAITING FOR PEER HANDSHAKE...</div>
-      <input type="file" id="fileInput" hidden disabled />
+      <input type="file" id="fileInput" multiple hidden disabled />
       <progress id="progress" value="0" max="100" aria-label="Send progress"></progress>
+      <div class="xfer-stats" id="txStats"></div>
     </div>
     <button type="button" id="cancelBtn" class="cancel-btn" hidden>Cancel send</button>
 
     <div class="box rx-panel" id="rxPanel" hidden>
       <div class="offer-text" id="rxLabel"></div>
       <progress id="rxProgress" value="0" max="100" aria-label="Receive progress"></progress>
+      <div class="xfer-stats" id="rxStats"></div>
       <button type="button" id="cancelRxBtn" class="cancel-btn">Cancel receive</button>
+    </div>
+
+    <div class="box chat" id="chatBox" hidden>
+      <div style="font-size:0.75rem; margin-bottom:6px; color:var(--muted);">CHAT (END-TO-END ENCRYPTED, NOT STORED):</div>
+      <div class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="Chat"></div>
+      <div class="row">
+        <input type="text" id="chatInput" aria-label="Chat message" autocomplete="off" placeholder="Message" />
+        <button type="button" id="chatSendBtn">Send</button>
+      </div>
     </div>
 
     <div id="log" role="log" aria-live="polite" aria-label="Activity"></div>
@@ -632,6 +664,10 @@
     const logEl = document.getElementById('log');
     const shareUrlEl = document.getElementById('shareUrl');
     const sasBadge = document.getElementById('sasBadge');
+    const chatBox = document.getElementById('chatBox');
+    const chatLog = document.getElementById('chatLog');
+    const chatInput = document.getElementById('chatInput');
+    const chatSendBtn = document.getElementById('chatSendBtn');
     const proTokenEl = document.getElementById('proToken');
     const dropzone = document.getElementById('dropzone');
     const dropLabel = document.getElementById('dropLabel');
@@ -641,6 +677,18 @@
     const rxPanel = document.getElementById('rxPanel');
     const rxLabel = document.getElementById('rxLabel');
     const rxProgressEl = document.getElementById('rxProgress');
+    const txStatsEl = document.getElementById('txStats');
+    const rxStatsEl = document.getElementById('rxStats');
+
+    // Progress text, at most four times a second.
+    const STATS_INTERVAL_MS = 250;
+    function showStats(el, meter, done, total, force = false) {
+      const now = Date.now();
+      meter.add(now, done);
+      if (!force && now - (meter.shownAt || 0) < STATS_INTERVAL_MS) return;
+      meter.shownAt = now;
+      el.textContent = transferStatsText(done, total, meter.rate());
+    }
     const cancelRxBtn = document.getElementById('cancelRxBtn');
     const modeBadge = document.getElementById('modeBadge');
     const ipBadge = document.getElementById('ipBadge');
@@ -789,6 +837,7 @@
       fileInput.disabled = !enabled;
       dropzone.classList.toggle('disabled', !enabled);
       dropzone.setAttribute('aria-disabled', String(!enabled));
+      refreshChat();
       if (label) dropLabel.textContent = label;
     }
 
@@ -946,6 +995,44 @@
       } catch {
         log('Clipboard blocked — could not clear it.', 'err');
       }
+    };
+
+    // The link as a QR code, for a phone next to the computer. Drawn on a
+    // canvas in this page (no image request), black on white with the
+    // four-module quiet zone scanners expect.
+    const QR_SCALE = 5;
+    const QR_QUIET = 4;
+    function drawQr(canvas, text) {
+      const qr = encodeQr(text);
+      const side = (qr.size + QR_QUIET * 2) * QR_SCALE;
+      canvas.width = side;
+      canvas.height = side;
+      const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (!ctx) return qr;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, side, side);
+      ctx.fillStyle = '#000000';
+      for (let y = 0; y < qr.size; y++) {
+        for (let x = 0; x < qr.size; x++) {
+          if (qr.modules[y][x]) ctx.fillRect((x + QR_QUIET) * QR_SCALE, (y + QR_QUIET) * QR_SCALE, QR_SCALE, QR_SCALE);
+        }
+      }
+      return qr;
+    }
+    const qrBtn = document.getElementById('qrBtn');
+    const qrBox = document.getElementById('qrBox');
+    qrBtn.onclick = () => {
+      const show = qrBox.hidden;
+      if (show) {
+        try {
+          drawQr(document.getElementById('qrCanvas'), shareUrlEl.value);
+        } catch {
+          log('The link is too long for a QR code — copy it instead.', 'err');
+          return;
+        }
+      }
+      qrBox.hidden = !show;
+      qrBtn.setAttribute('aria-expanded', String(show));
     };
 
     // The system share sheet, where the browser offers one (mostly phones).
@@ -1232,6 +1319,13 @@
     // therefore fix its own value before it learns the honest side's, and
     // cannot search for values that make the two numbers match.
     const SAS_CAP = 'sas';
+    const CHAT_CAP = 'chat';
+    // Chat (TECHNICAL_DESIGN §1.10, shared with Android): longest message in
+    // UTF-8 bytes, and messages that may await their receipt at once.
+    const CHAT_MAX_TEXT_BYTES = 8 * 1024;
+    const CHAT_WINDOW = 8;
+    // Names read from one hello's caps; more are ignored (as Android).
+    const CAPS_MAX_LISTED = 16;
     const SAS_NONCE_LEN = 32;
     const SAS_COMMIT_PREFIX = asciiBytes('darkp2p/v3/sas-commit');
     const SAS_INFO_PREFIX = 'darkp2p/v3/sas:';
@@ -1792,6 +1886,57 @@
     // OPFS temp files are named darkp2p-<createdAtMs>-<random>. A file older than
     // OPFS_STALE_MS is a leftover of a closed or crashed tab (another tab's live
     // transfer is younger).
+    // Transfer speed over the last few seconds, for the progress line.
+    class RateMeter {
+      constructor(windowMs = 3000) {
+        this.windowMs = windowMs;
+        this.samples = []; // [timeMs, totalBytes], oldest first; capped
+      }
+      add(now, total) {
+        this.samples.push([now, total]);
+        while (this.samples.length > 2 && now - this.samples[1][0] >= this.windowMs) this.samples.shift();
+        if (this.samples.length > 256) this.samples.splice(0, this.samples.length - 256);
+      }
+      // Bytes per second, or null until there is enough to say.
+      rate() {
+        if (this.samples.length < 2) return null;
+        const [t0, b0] = this.samples[0];
+        const [t1, b1] = this.samples[this.samples.length - 1];
+        if (t1 - t0 < 250) return null;
+        return Math.max(0, ((b1 - b0) * 1000) / (t1 - t0));
+      }
+    }
+
+    function formatBytes(n) {
+      if (!Number.isFinite(n) || n < 0) return '?';
+      if (n < 1024) return `${Math.round(n)} B`;
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let v = n / 1024;
+      let i = 0;
+      while (v >= 1024 && i < units.length - 1) {
+        v /= 1024;
+        i += 1;
+      }
+      return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+    }
+
+    function formatDuration(ms) {
+      const s = Math.max(1, Math.round(ms / 1000));
+      if (s < 60) return `${s} s`;
+      if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+      return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+    }
+
+    // "1.2 MB of 5.0 MB • 800.0 KB/s • 5 s left"; speed and time once known.
+    function transferStatsText(done, total, rate) {
+      const parts = [`${formatBytes(done)} of ${formatBytes(total)}`];
+      if (rate !== null && rate > 0) {
+        parts.push(`${formatBytes(rate)}/s`);
+        if (done < total) parts.push(`${formatDuration(((total - done) / rate) * 1000)} left`);
+      }
+      return parts.join(' • ');
+    }
+
     function isStaleTempName(name, now) {
       const m = /^darkp2p-(\d{1,15})-[a-z0-9]+$/.exec(name);
       return Boolean(m) && now - Number(m[1]) > OPFS_STALE_MS;
@@ -1819,6 +1964,277 @@
       if (!estimate || !Number.isFinite(estimate.quota) || !Number.isFinite(estimate.usage)) return true;
       return estimate.quota - estimate.usage >= size + OPFS_HEADROOM_BYTES;
     }
+    // ---- QR code (ISO/IEC 18004): byte mode, error correction level M ----
+    // Versions 1-15 (up to 412 bytes); a share link needs at most about 160.
+    // Written for this page so it stays free of third-party code; checked by
+    // the vectors in test/vectors/v3.json ("qr"), which the Android app's test
+    // decodes with ZXing.
+    const encodeQr = (() => {
+      // Level M per version: EC codewords per block, then block count and data
+      // codewords per block for group 1 and group 2.
+      const BLOCKS_M = [null,
+        [10, 1, 16, 0, 0], [16, 1, 28, 0, 0], [26, 1, 44, 0, 0], [18, 2, 32, 0, 0], [24, 2, 43, 0, 0],
+        [16, 4, 27, 0, 0], [18, 4, 31, 0, 0], [22, 2, 38, 2, 39], [22, 3, 36, 2, 37], [26, 4, 43, 1, 44],
+        [30, 1, 50, 4, 51], [22, 6, 36, 2, 37], [22, 8, 37, 1, 38], [24, 4, 40, 5, 41], [24, 5, 41, 5, 42]];
+      const MAX_VERSION = 15;
+      const FORMAT_ECL_M = 0; // format bits of level M
+
+      // GF(256) with the QR polynomial x^8 + x^4 + x^3 + x^2 + 1.
+      const EXP = new Uint8Array(512);
+      const LOG = new Uint8Array(256);
+      for (let i = 0, x = 1; i < 255; i++) {
+        EXP[i] = x;
+        LOG[x] = i;
+        x <<= 1;
+        if (x & 0x100) x ^= 0x11d;
+      }
+      for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+      const mul = (a, b) => (a === 0 || b === 0 ? 0 : EXP[LOG[a] + LOG[b]]);
+
+      // Reed-Solomon generator of the given degree, without its leading 1.
+      function rsDivisor(degree) {
+        const r = new Array(degree).fill(0);
+        r[degree - 1] = 1;
+        let root = 1;
+        for (let i = 0; i < degree; i++) {
+          for (let j = 0; j < degree; j++) {
+            r[j] = mul(r[j], root);
+            if (j + 1 < degree) r[j] ^= r[j + 1];
+          }
+          root = mul(root, 2);
+        }
+        return r;
+      }
+      function rsRemainder(data, divisor) {
+        const r = new Array(divisor.length).fill(0);
+        for (const b of data) {
+          const factor = b ^ r.shift();
+          r.push(0);
+          for (let i = 0; i < divisor.length; i++) r[i] ^= mul(divisor[i], factor);
+        }
+        return r;
+      }
+
+      // Modules left for data and EC after the function patterns.
+      function rawModules(ver) {
+        let r = (16 * ver + 128) * ver + 64;
+        if (ver >= 2) {
+          const n = Math.floor(ver / 7) + 2;
+          r -= (25 * n - 10) * n - 55;
+          if (ver >= 7) r -= 36;
+        }
+        return r;
+      }
+      function dataCodewords(ver) {
+        const [, c1, d1, c2, d2] = BLOCKS_M[ver];
+        return c1 * d1 + c2 * d2;
+      }
+      function alignmentPositions(ver) {
+        if (ver === 1) return [];
+        const size = ver * 4 + 17;
+        const n = Math.floor(ver / 7) + 2;
+        const step = Math.ceil((ver * 4 + 4) / (n * 2 - 2)) * 2;
+        const out = [6];
+        for (let pos = size - 7; out.length < n; pos -= step) out.splice(1, 0, pos);
+        return out;
+      }
+      const bit = (x, i) => ((x >>> i) & 1) !== 0;
+
+      function encodeCodewords(bytes, ver) {
+        const capacityBits = dataCodewords(ver) * 8;
+        const bits = [];
+        const put = (value, len) => { for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1); };
+        put(0b0100, 4);
+        put(bytes.length, ver <= 9 ? 8 : 16);
+        for (const b of bytes) put(b, 8);
+        put(0, Math.min(4, capacityBits - bits.length));
+        put(0, (8 - (bits.length % 8)) % 8);
+        for (let pad = 0xec; bits.length < capacityBits; pad ^= 0xec ^ 0x11) put(pad, 8);
+        const data = [];
+        for (let i = 0; i < bits.length; i += 8) {
+          let b = 0;
+          for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+          data.push(b);
+        }
+        // Split into blocks, add EC to each, then interleave.
+        const [ec, c1, d1, c2, d2] = BLOCKS_M[ver];
+        const divisor = rsDivisor(ec);
+        const blocks = [];
+        let k = 0;
+        for (let i = 0; i < c1 + c2; i++) {
+          const len = i < c1 ? d1 : d2;
+          const dat = data.slice(k, k + len);
+          k += len;
+          blocks.push({ dat, ecc: rsRemainder(dat, divisor) });
+        }
+        const out = [];
+        for (let i = 0; i < Math.max(d1, d2); i++) for (const b of blocks) if (i < b.dat.length) out.push(b.dat[i]);
+        for (let i = 0; i < ec; i++) for (const b of blocks) out.push(b.ecc[i]);
+        if (out.length !== Math.floor(rawModules(ver) / 8)) throw new Error('QR codeword count mismatch');
+        return out;
+      }
+
+      function build(ver, codewords) {
+        const size = ver * 4 + 17;
+        const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+        const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+        const setFn = (x, y, dark) => { modules[y][x] = dark; fn[y][x] = true; };
+
+        for (let i = 0; i < size; i++) {
+          setFn(6, i, i % 2 === 0);
+          setFn(i, 6, i % 2 === 0);
+        }
+        for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+          for (let dy = -4; dy <= 4; dy++) {
+            for (let dx = -4; dx <= 4; dx++) {
+              const x = cx + dx;
+              const y = cy + dy;
+              if (x < 0 || x >= size || y < 0 || y >= size) continue;
+              const d = Math.max(Math.abs(dx), Math.abs(dy));
+              setFn(x, y, d !== 2 && d !== 4);
+            }
+          }
+        }
+        const align = alignmentPositions(ver);
+        const last = align.length - 1;
+        for (let i = 0; i < align.length; i++) {
+          for (let j = 0; j < align.length; j++) {
+            if ((i === 0 && j === 0) || (i === 0 && j === last) || (i === last && j === 0)) continue;
+            for (let dy = -2; dy <= 2; dy++) {
+              for (let dx = -2; dx <= 2; dx++) setFn(align[i] + dx, align[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+            }
+          }
+        }
+        const drawFormat = (mask) => {
+          const data = (FORMAT_ECL_M << 3) | mask;
+          let rem = data;
+          for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+          const bits = ((data << 10) | rem) ^ 0x5412;
+          for (let i = 0; i <= 5; i++) setFn(8, i, bit(bits, i));
+          setFn(8, 7, bit(bits, 6));
+          setFn(8, 8, bit(bits, 7));
+          setFn(7, 8, bit(bits, 8));
+          for (let i = 9; i < 15; i++) setFn(14 - i, 8, bit(bits, i));
+          for (let i = 0; i < 8; i++) setFn(size - 1 - i, 8, bit(bits, i));
+          for (let i = 8; i < 15; i++) setFn(8, size - 15 + i, bit(bits, i));
+          setFn(8, size - 8, true);
+        };
+        drawFormat(0);
+        if (ver >= 7) {
+          let rem = ver;
+          for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+          const bits = (ver << 12) | rem;
+          for (let i = 0; i < 18; i++) {
+            const a = size - 11 + (i % 3);
+            const b = Math.floor(i / 3);
+            setFn(a, b, bit(bits, i));
+            setFn(b, a, bit(bits, i));
+          }
+        }
+        // Data in the zigzag order, right to left in column pairs.
+        let i = 0;
+        for (let right = size - 1; right >= 1; right -= 2) {
+          if (right === 6) right = 5;
+          for (let vert = 0; vert < size; vert++) {
+            for (let j = 0; j < 2; j++) {
+              const x = right - j;
+              const upward = ((right + 1) & 2) === 0;
+              const y = upward ? size - 1 - vert : vert;
+              if (!fn[y][x] && i < codewords.length * 8) {
+                modules[y][x] = bit(codewords[i >>> 3], 7 - (i & 7));
+                i++;
+              }
+            }
+          }
+        }
+
+        const MASKS = [
+          (x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+          (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+          (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+        ];
+        const applyMask = (m) => {
+          for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && MASKS[m](x, y)) modules[y][x] = !modules[y][x];
+        };
+        const penalty = () => {
+          let result = 0;
+          const addHistory = (run, h) => {
+            if (h[0] === 0) run += size; // the light border before the first run
+            h.pop();
+            h.unshift(run);
+          };
+          const countPatterns = (h) => {
+            const n = h[1];
+            const core = n > 0 && h[2] === n && h[3] === n * 3 && h[4] === n && h[5] === n;
+            return (core && h[0] >= n * 4 && h[6] >= n ? 1 : 0) + (core && h[6] >= n * 4 && h[0] >= n ? 1 : 0);
+          };
+          const terminate = (color, run, h) => {
+            if (color) {
+              addHistory(run, h);
+              run = 0;
+            }
+            addHistory(run + size, h);
+            return countPatterns(h);
+          };
+          for (const get of [(a, b) => modules[a][b], (a, b) => modules[b][a]]) {
+            for (let a = 0; a < size; a++) {
+              let color = false;
+              let run = 0;
+              const h = [0, 0, 0, 0, 0, 0, 0];
+              for (let b = 0; b < size; b++) {
+                if (get(a, b) === color) {
+                  run++;
+                  if (run === 5) result += 3;
+                  else if (run > 5) result++;
+                } else {
+                  addHistory(run, h);
+                  if (!color) result += countPatterns(h) * 40;
+                  color = get(a, b);
+                  run = 1;
+                }
+              }
+              result += terminate(color, run, h) * 40;
+            }
+          }
+          for (let y = 0; y < size - 1; y++) {
+            for (let x = 0; x < size - 1; x++) {
+              const c = modules[y][x];
+              if (c === modules[y][x + 1] && c === modules[y + 1][x] && c === modules[y + 1][x + 1]) result += 3;
+            }
+          }
+          let dark = 0;
+          for (const row of modules) for (const m of row) if (m) dark++;
+          const total = size * size;
+          result += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+          return result;
+        };
+        let best = 0;
+        let bestScore = Infinity;
+        for (let m = 0; m < 8; m++) {
+          applyMask(m);
+          drawFormat(m);
+          const score = penalty();
+          if (score < bestScore) {
+            bestScore = score;
+            best = m;
+          }
+          applyMask(m);
+        }
+        applyMask(best);
+        drawFormat(best);
+        return { version: ver, mask: best, size, modules };
+      }
+
+      return function encodeQr(text) {
+        const bytes = new TextEncoder().encode(String(text));
+        for (let ver = 1; ver <= MAX_VERSION; ver++) {
+          const need = 4 + (ver <= 9 ? 8 : 16) + bytes.length * 8;
+          if (need <= dataCodewords(ver) * 8) return build(ver, encodeCodewords(bytes, ver));
+        }
+        throw new Error('Too long for a QR code');
+      };
+    })();
+
     // ==END darkp2p-framing==
 
     const roomKeyReady = pageUnsupported ? new Promise(() => {}) : importRoomKey(keyBytes);
@@ -1858,6 +2274,7 @@
     // no number rather than a second reveal it could search against.
     let mySas = null;          // { nonce: Uint8Array, revealed: boolean }
     let peerSasCommit = null;  // from the peer's hello of the current session
+    let peerOffersChat = false; // ...and whether it offered chat
     let shownSas = null;       // the number last shown in this pairing
     let helloTimer = null;
     // WebSocket relay waiting states, all cleared by resetHandshake():
@@ -1927,6 +2344,7 @@
       if (!rx) return;
       const prev = rx;
       rx = null;
+      updateWakeLock();
       markTransferEnded(prev.transferId);
       if (prev.offerEl) prev.offerEl.remove();
       rxPanel.hidden = true;
@@ -1991,6 +2409,7 @@
       handshake = 'idle';
       myNonce = peerNonce = session = null;
       mySas = peerSasCommit = null;
+      peerOffersChat = false;
       setSasBadge(null);
       clearTimeout(relayRetryTimer);
       relayRetryTimer = null;
@@ -2028,7 +2447,7 @@
           type: 'hello',
           v: 3,
           nonce: toBase64Url(nonce),
-          caps: [SAS_CAP],
+          caps: [CHAT_CAP, SAS_CAP],
           sasCommit: toBase64Url(await sasCommit(sasNonce)),
         })),
         key: await deriveHelloKey(await roomKeyReady, transferId),
@@ -2056,6 +2475,7 @@
         session.sas = { myNonce: mySas.nonce, peerCommit: peerSasCommit };
       }
       session.peerOffersSas = Boolean(peerSasCommit);
+      session.peerOffersChat = peerOffersChat;
       const ch = getActiveChannel();
       if (isChannelOpen(ch)) {
         const transferId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
@@ -2115,6 +2535,8 @@
       endTransfersForNewSession();
       peerNonce = nonce;
       peerSasCommit = parseSasCommit(ctrl);
+      peerOffersChat = Array.isArray(ctrl.caps) &&
+        ctrl.caps.slice(0, CAPS_MAX_LISTED).some((c) => c === CHAT_CAP);
       session = null;
       if (handshake === 'ok' || handshake === 'pending') enterPending();
       updateSession();
@@ -2184,6 +2606,203 @@
         : `Safety number: ${number}. Compare it with your peer by voice or another channel than the link's. ` +
           'If the numbers differ, someone altered the link: stop and open a fresh one.', 'ok');
       shownSas = number;
+    }
+
+    // ---- Background alerts ----
+    // An offer or a message that arrives while the tab is in the background
+    // puts a count in the title until the tab is looked at again, and, if the
+    // user turned it on and the browser allows it, shows a notification. The
+    // notification says what happened, never a file name or message text: the
+    // system may keep it in its notification history.
+    const BASE_TITLE = document.title;
+    const NOTIFY_KEY = 'darkp2p_notify';
+    let unseenAlerts = 0;
+    const NotificationApi = typeof window.Notification === 'function' ? window.Notification : null;
+    const notifyRow = document.getElementById('notifyRow');
+    const notifyToggle = document.getElementById('notifyToggle');
+    if (NotificationApi) {
+      notifyRow.hidden = false;
+      notifyToggle.checked = storageGet(NOTIFY_KEY) === '1' && NotificationApi.permission === 'granted';
+      notifyToggle.onchange = async () => {
+        if (!notifyToggle.checked) {
+          storageRemove(NOTIFY_KEY);
+          return;
+        }
+        let permission = NotificationApi.permission;
+        try {
+          if (permission === 'default') permission = await NotificationApi.requestPermission();
+        } catch {
+          permission = 'denied';
+        }
+        if (permission === 'granted') {
+          storageSet(NOTIFY_KEY, '1');
+          log('Notifications on: you will be told when a file or message arrives in a background tab.', 'ok');
+        } else {
+          notifyToggle.checked = false;
+          storageRemove(NOTIFY_KEY);
+          log('The browser does not allow notifications for this site — the tab title still shows a count.', 'err');
+        }
+      };
+    }
+
+    function notifyBackground(what) {
+      if (!document.hidden) return;
+      unseenAlerts += 1;
+      document.title = `(${unseenAlerts}) ${what} — ${BASE_TITLE}`;
+      if (!NotificationApi || !notifyToggle.checked || NotificationApi.permission !== 'granted') return;
+      try {
+        const n = new NotificationApi('DarkP2P', { body: what, tag: 'darkp2p' });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      } catch {
+        // Some browsers allow notifications only from a service worker.
+      }
+    }
+
+    // A screen wake lock while a file is being sent or received, so the
+    // device does not sleep and drop the connection. Browsers release it when
+    // the tab is hidden; it is taken again when the tab comes back.
+    let wakeLock = null;
+    let wakeLockPending = false;
+    const transferBusy = () => pumping || Boolean(rx && ['receiving', 'verifying'].includes(rx.machine.phase));
+    async function updateWakeLock() {
+      const want = transferBusy() && !document.hidden && typeof navigator.wakeLock?.request === 'function';
+      if (want && !wakeLock && !wakeLockPending) {
+        wakeLockPending = true;
+        try {
+          const lock = await navigator.wakeLock.request('screen');
+          wakeLock = lock;
+          if (typeof lock.addEventListener === 'function') {
+            lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+          }
+        } catch {
+          wakeLock = null; // Not allowed (battery saver, policy): transfers work without it.
+        } finally {
+          wakeLockPending = false;
+        }
+        if (!transferBusy()) updateWakeLock();
+      } else if (!want && wakeLock) {
+        const lock = wakeLock;
+        wakeLock = null;
+        Promise.resolve(lock.release()).catch(() => {});
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && unseenAlerts) {
+        unseenAlerts = 0;
+        document.title = BASE_TITLE;
+      }
+      updateWakeLock();
+    });
+
+    // ---- Chat (with any peer whose hello offers it: Android, or another page) ----
+    // One stream per side per session: a random transfer ID whose CTRL frames are
+    // numbered 0, 1, 2, ... under the session key. A frame is a message or the
+    // receipt for every message up to frame n of the other side's stream. The
+    // text only ever goes into the chat box, never into the log.
+    let chatStream = null; // { session, myId, myNext, peerId, peerNext, unacked: [{ seq, line }] }
+    const CHAT_LINES_MAX = 500;
+
+    function chatEnabled() {
+      return handshake === 'ok' && Boolean(session) && Boolean(session.peerOffersChat) && isChannelOpen(getActiveChannel());
+    }
+
+    // The stream of the current session; a session change ends the old one.
+    function currentChat() {
+      if (chatStream && chatStream.session === session) return chatStream;
+      if (chatStream) {
+        for (const { line } of chatStream.unacked) setChatState(line, 'not confirmed (connection renewed)');
+      }
+      chatStream = session ? { session, myId: null, myNext: 0, peerId: null, peerNext: 0, unacked: [] } : null;
+      return chatStream;
+    }
+
+    function refreshChat() {
+      currentChat();
+      const on = chatEnabled();
+      chatBox.hidden = !on;
+      chatSendBtn.disabled = !on;
+    }
+
+    function addChatLine(text, mine) {
+      const line = document.createElement('div');
+      line.className = mine ? 'chat-line mine' : 'chat-line';
+      const body = document.createElement('span');
+      body.textContent = `${mine ? 'You' : 'Peer'}: ${text}`;
+      line.append(body);
+      chatLog.appendChild(line);
+      while (chatLog.children.length > CHAT_LINES_MAX) chatLog.children[0].remove();
+      chatLog.scrollTop = chatLog.scrollHeight;
+      return line;
+    }
+
+    function setChatState(line, text) {
+      let state = line.chatState;
+      if (!state) {
+        state = document.createElement('span');
+        state.className = 'chat-state';
+        line.append(state);
+        line.chatState = state;
+      }
+      state.textContent = text;
+    }
+
+    function sendChatFrame(stream, obj) {
+      if (stream.myNext > 0xFFFFFFFF) return null;
+      if (!stream.myId) stream.myId = crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN));
+      const seq = stream.myNext++;
+      sendCtrl(getActiveChannel(), stream.myId, seq, obj, stream.session.keys).catch(() => {});
+      return seq;
+    }
+
+    // Returns null when sent, or why not.
+    function sendChat(text) {
+      const stream = currentChat();
+      if (!chatEnabled() || !stream) return 'Chat is not available right now.';
+      if (!text) return 'Type a message first.';
+      const bytes = encoder.encode(text).length;
+      if (bytes > CHAT_MAX_TEXT_BYTES) return `Too long: at most ${CHAT_MAX_TEXT_BYTES} bytes.`;
+      if (stream.unacked.length >= CHAT_WINDOW) return 'Wait for the peer to receive the earlier messages.';
+      // On the relay the message and its receipt count against the room.
+      const cost = 2 * FRAME_OVERHEAD + bytes + 64;
+      if (transportMode === 'ws' && relayBudget && relayBudget.remaining - cost < RELAY_MIN_REMAINING) {
+        return 'Not enough relay allowance left in this room.';
+      }
+      const seq = sendChatFrame(stream, { type: 'chat', text });
+      if (seq === null) return 'Chat is not available right now.';
+      const line = addChatLine(text, true);
+      setChatState(line, 'sending');
+      stream.unacked.push({ seq, line });
+      return null;
+    }
+
+    // A frame of the peer's stream. A refusal drops the frame and nothing else:
+    // chat never ends a file transfer.
+    function onChatFrame(transferId, seq, ctrl) {
+      const stream = currentChat();
+      const inOrder = stream && (stream.peerId === null ? seq === 0
+        : sameTransferId(transferId, stream.peerId) && seq === stream.peerNext);
+      const refuse = () => log('A chat frame was refused (out of order or malformed).', 'err');
+      if (!chatEnabled() || !inOrder) return refuse();
+      if (ctrl.type === 'chat') {
+        const text = typeof ctrl.text === 'string' ? ctrl.text : '';
+        if (!text || encoder.encode(text).length > CHAT_MAX_TEXT_BYTES) return refuse();
+        stream.peerId = transferId;
+        stream.peerNext = seq + 1;
+        addChatLine(text, false);
+        sendChatFrame(stream, { type: 'chat-ack', seq });
+        notifyBackground('New chat message');
+        return;
+      }
+      const upTo = ctrl.seq;
+      // A receipt for a frame we have not sent is not a receipt.
+      if (!Number.isSafeInteger(upTo) || upTo < 0 || upTo >= stream.myNext) return refuse();
+      stream.peerId = transferId;
+      stream.peerNext = seq + 1;
+      while (stream.unacked.length && stream.unacked[0].seq <= upTo) setChatState(stream.unacked.shift().line, 'delivered');
     }
 
     function sameBytes(a, b) {
@@ -2546,6 +3165,7 @@
       dropzone.after(box);
       state.offerEl = box;
       log(`Incoming offer: ${meta.name} (${mb(meta.size)} MB). Accept or decline below.`);
+      notifyBackground('A file is being offered');
       // Not while the user is typing somewhere: the log line announces it.
       const active = document.activeElement;
       if (!active || !['INPUT', 'TEXTAREA'].includes(active.tagName)) box.focus();
@@ -2595,6 +3215,7 @@
       if (state.offerEl) state.offerEl.remove();
       state.offerEl = null;
       rxReply(state, { type: 'accept' });
+      updateWakeLock();
       rxLabel.textContent = `RECEIVING: ${meta.name}`;
       rxProgressEl.value = 0;
       rxPanel.hidden = false;
@@ -2624,6 +3245,8 @@
       if (ack !== null) rxReply(state, { type: 'ack', seq: ack });
       const { meta } = state.machine;
       rxProgressEl.value = meta.size > 0 ? (state.machine.bytes / meta.size) * 100 : 100;
+      if (!state.meter) state.meter = new RateMeter();
+      showStats(rxStatsEl, state.meter, state.machine.bytes, meta.size, state.machine.bytes === meta.size);
     }
 
     async function onIncomingDone(state, seq, ctrl) {
@@ -2730,7 +3353,9 @@
         throw new FrameError('dropped', 'Frame of an ended transfer');
       }
       if (type === FRAME_TYPE_DATA || seq !== 0) {
-        const allowed = rxActive || (txActive && type === FRAME_TYPE_CTRL);
+        const chatActive = type === FRAME_TYPE_CTRL && chatStream && chatStream.session === session &&
+          chatStream.peerId && sameTransferId(transferId, chatStream.peerId);
+        const allowed = rxActive || (txActive && type === FRAME_TYPE_CTRL) || chatActive;
         if (!allowed || handshake !== 'ok') throw new FrameError('rejected', 'Frame from an unknown transfer');
       } else if (seenTransferIds.has(transferIdHex(transferId))) {
         throw new FrameError('rejected', 'Replayed transfer');
@@ -2794,7 +3419,15 @@
             await onIncomingMeta(frame.transferId, ctrl);
             return;
           }
+          if (ctrl.type === 'chat' || ctrl.type === 'chat-ack') {
+            onChatFrame(frame.transferId, frame.seq, ctrl);
+            return;
+          }
           throw new ProtocolError('integrity', 'Unexpected control frame');
+        }
+        if (chatStream && chatStream.peerId && sameTransferId(frame.transferId, chatStream.peerId)) {
+          onChatFrame(frame.transferId, frame.seq, ctrl);
+          return;
         }
 
         const state = rx;
@@ -2963,9 +3596,61 @@
       }
     }
 
+    // ---- Several files: sent one after another, each offered and accepted on its own ----
+    const SEND_QUEUE_MAX = 100;
+    const sendQueue = [];
+    let pumping = false;
+
+    function queueFiles(files) {
+      const room = SEND_QUEUE_MAX - sendQueue.length;
+      if (files.length > room) {
+        log(`Only ${SEND_QUEUE_MAX} files can wait to be sent; ${files.length - Math.max(0, room)} were not added.`, 'err');
+      }
+      sendQueue.push(...files.slice(0, Math.max(0, room)));
+      if (sendQueue.length > 1) log(`${sendQueue.length} files queued; each is offered to the peer in turn.`);
+      pumpSendQueue();
+    }
+
+    function clearSendQueue(why) {
+      if (!sendQueue.length) return;
+      log(`${sendQueue.length} queued file(s) not sent: ${why}.`, 'err');
+      sendQueue.length = 0;
+    }
+
+    async function pumpSendQueue() {
+      if (pumping) return;
+      pumping = true;
+      updateWakeLock();
+      try {
+        while (sendQueue.length) {
+          const file = sendQueue.shift();
+          const outcome = await sendFile(file);
+          // Declined, too large or unconfirmed: the next file may still go. A
+          // cancel, an abort or a lost connection stops the rest.
+          if (outcome === 'aborted' || outcome === 'interrupted' || outcome === 'unavailable') {
+            clearSendQueue('the transfer stopped');
+          }
+        }
+      } finally {
+        pumping = false;
+        updateWakeLock();
+      }
+    }
+
+    function queueSuffix() {
+      return sendQueue.length ? ` (${sendQueue.length} more queued)` : '';
+    }
+
+    // Chunks read from disk per call (64 chunks), and frames encrypted ahead of
+    // the one being sent. The frames are the same as one-by-one sending.
+    const READ_BLOCK_CHUNKS = 64;
+    const ENCRYPT_AHEAD = 8;
+
+    // Returns 'delivered' | 'unconfirmed' | 'declined' | 'blocked' | 'aborted'
+    // | 'interrupted' | 'unavailable'.
     async function sendFile(file) {
       const ch = getActiveChannel();
-      if (!isChannelOpen(ch) || tx || handshake !== 'ok' || !session) return;
+      if (!isChannelOpen(ch) || tx || handshake !== 'ok' || !session) return 'unavailable';
       const chunkCount = Math.ceil(file.size / CHUNK_SIZE);
 
       // The relay cap is per room and counts both directions, so check what is left.
@@ -2979,12 +3664,15 @@
           (relayEnabled ? '' : ' Uncheck "Force WebSocket relay" for direct P2P, which has no relay cap, or activate a Pro token for a higher cap.'),
           'err'
         );
-        if (!relayEnabled) proModal.classList.add('open');
-        return;
+        if (!relayEnabled && !sendQueue.length) openProModal();
+        return 'blocked';
       }
 
-      setDropEnabled(false, `OFFERING: ${file.name}`);
+      setDropEnabled(false, `OFFERING: ${file.name}${queueSuffix()}`);
       progressEl.value = 0;
+      txStatsEl.textContent = '';
+      const meter = new RateMeter();
+      let outcome = 'aborted';
 
       const state = {
         transferId: crypto.getRandomValues(new Uint8Array(TRANSFER_ID_LEN)),
@@ -3023,41 +3711,80 @@
         if (win.phase === 'declined') {
           const why = { user: 'declined by the peer', size: 'too large for the peer\'s browser', busy: 'the peer is busy' };
           log(`Not sent: ${file.name} (${why[win.declineReason]}).`, 'err');
-          return;
+          outcome = 'declined';
+          return outcome;
         }
-        if (win.phase !== 'sending') return;
+        if (win.phase !== 'sending') return outcome;
 
-        setDropEnabled(false, `SENDING: ${file.name}`);
+        setDropEnabled(false, `SENDING: ${file.name}${queueSuffix()}`);
         log(`Sending: ${file.name} (${mb(file.size)} MB)`);
+
+        // Data frame i carries seq i + 1 whatever the credit window does, so
+        // frames can be read and encrypted ahead of their turn.
+        const role = myRole;
+        const blockBytes = READ_BLOCK_CHUNKS * CHUNK_SIZE;
+        const blocks = new Map(); // block index -> Promise<Uint8Array>
+        const readBlock = (b) => {
+          if (!blocks.has(b)) {
+            const start = b * blockBytes;
+            const end = Math.min(file.size, start + blockBytes);
+            const p = file.slice(start, end).arrayBuffer().then(
+              (ab) => {
+                if (ab.byteLength !== end - start) throw Object.assign(new Error('changed'), { code: 'changed' });
+                return new Uint8Array(ab);
+              },
+              () => { throw Object.assign(new Error('read'), { code: 'read' }); },
+            );
+            p.catch(() => {});
+            blocks.set(b, p);
+          }
+          return blocks.get(b);
+        };
+        const ahead = new Map(); // chunk index -> Promise<frame>
+        const encryptAhead = (i) => {
+          if (i >= chunkCount || ahead.has(i)) return;
+          const b = Math.floor(i / READ_BLOCK_CHUNKS);
+          const p = readBlock(b).then((block) => {
+            const off = (i - b * READ_BLOCK_CHUNKS) * CHUNK_SIZE;
+            const len = Math.min(CHUNK_SIZE, file.size - i * CHUNK_SIZE);
+            return encodeFrame({
+              type: FRAME_TYPE_DATA, role, transferId: state.transferId, seq: i + 1, payload: block.subarray(off, off + len), key,
+            });
+          });
+          p.catch(() => {});
+          ahead.set(i, p);
+        };
+
         for (let i = 0; i < chunkCount; i++) {
+          for (let j = i; j < i + ENCRYPT_AHEAD; j++) encryptAhead(j);
           await waitTx(state, () => win.phase !== 'sending' || win.canSendData());
-          if (win.phase !== 'sending') return;
+          if (win.phase !== 'sending') return outcome;
           if (!isChannelOpen(ch)) throw new Error('Peer disconnected');
           await waitForBufferDrain(ch);
 
-          const start = i * CHUNK_SIZE;
-          const expected = Math.min(CHUNK_SIZE, file.size - start);
-          let buf;
+          let frame;
           try {
-            buf = new Uint8Array(await file.slice(start, start + expected).arrayBuffer());
-          } catch {
-            abortTx(state, 'disk', `Send aborted: reading ${file.name} failed.`);
-            return;
+            frame = await ahead.get(i);
+          } catch (err) {
+            if (err.code === 'changed') abortTx(state, 'disk', `Send aborted: ${file.name} changed while it was being sent.`);
+            else if (err.code === 'read') abortTx(state, 'disk', `Send aborted: reading ${file.name} failed.`);
+            else throw err;
+            return outcome;
           }
-          if (buf.byteLength !== expected) {
-            abortTx(state, 'disk', `Send aborted: ${file.name} changed while it was being sent.`);
-            return;
-          }
-          if (win.phase !== 'sending') return;
+          ahead.delete(i);
+          // A block is dropped once every chunk of it has been encrypted.
+          if ((i + 1) % READ_BLOCK_CHUNKS === 0) blocks.delete(Math.floor(i / READ_BLOCK_CHUNKS));
+          if (win.phase !== 'sending') return outcome;
 
           const seq = win.nextDataSeq(Date.now());
-          await sendQueued(ch, () => encodeFrame({
-            type: FRAME_TYPE_DATA, role: myRole, transferId: state.transferId, seq, payload: buf, key,
-          }));
-          progressEl.value = file.size > 0 ? ((start + expected) / file.size) * 100 : 100;
+          if (seq !== i + 1) throw new ProtocolError('integrity', 'Data sequence out of step');
+          await sendQueued(ch, () => frame);
+          const sent = Math.min(file.size, (i + 1) * CHUNK_SIZE);
+          progressEl.value = file.size > 0 ? (sent / file.size) * 100 : 100;
+          showStats(txStatsEl, meter, sent, file.size, i + 1 === chunkCount);
         }
 
-        if (win.phase !== 'sending') return;
+        if (win.phase !== 'sending') return outcome;
         await waitForBufferDrain(ch);
         const doneSeq = win.doneSeq(Date.now());
         await sendCtrl(ch, state.transferId, doneSeq, { type: 'done', chunks: chunkCount, size: file.size }, state.keys);
@@ -3067,11 +3794,20 @@
         await waitTx(state, () => win.phase !== 'awaiting-complete');
         if (win.phase === 'delivered') {
           progressEl.value = 100;
+          showStats(txStatsEl, meter, file.size, file.size, true);
           log(`Delivered: ${file.name}`, 'ok');
+          outcome = 'delivered';
+        } else if (win.phase === 'unconfirmed') {
+          outcome = 'unconfirmed';
         }
+        return outcome;
       } catch (err) {
         if (isChannelOpen(ch)) abortTx(state, 'integrity', `Send aborted: ${err.message}`);
-        else abortTx(state, null, `Send interrupted: ${file.name}`);
+        else {
+          abortTx(state, null, `Send interrupted: ${file.name}`);
+          outcome = 'interrupted';
+        }
+        return outcome;
       } finally {
         clearInterval(watchdog);
         markTransferEnded(state.transferId);
@@ -3367,7 +4103,23 @@
     else connectSignaling();
     cleanupStaleOpfs();
 
+    function submitChat() {
+      const problem = sendChat(chatInput.value);
+      if (problem) {
+        log(problem, 'err');
+        return;
+      }
+      chatInput.value = '';
+    }
+    chatSendBtn.onclick = submitChat;
+    chatInput.onkeydown = (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      submitChat();
+    };
+
     cancelBtn.onclick = () => {
+      clearSendQueue('sending was cancelled');
       if (tx) abortTx(tx, 'user', `Send cancelled: ${tx.name}`);
     };
     cancelRxBtn.onclick = () => {
@@ -3379,7 +4131,7 @@
       else if (!fileInput.disabled) fileInput.click();
     };
     fileInput.onchange = (e) => {
-      if (e.target.files[0]) sendFile(e.target.files[0]);
+      queueFiles([...(e.target.files || [])]);
       fileInput.value = '';
     };
     dropzone.onkeydown = (e) => {
@@ -3405,13 +4157,13 @@
       if (!isFileDrag(e)) return;
       e.preventDefault();
       dropzone.classList.remove('active');
-      const file = e.dataTransfer.files[0];
-      if (!file) return;
+      const files = [...(e.dataTransfer.files || [])];
+      if (!files.length) return;
       if (fileInput.disabled) {
         log('Not sent: files can be sent once the peer\'s key is verified.', 'err');
         return;
       }
-      sendFile(file);
+      queueFiles(files);
     });
 
     // Closing or reloading the tab mid-transfer ends it: ask first.

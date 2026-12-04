@@ -79,7 +79,7 @@ return {
   FRAME_HEADER_LEN, FRAME_OVERHEAD, FRAME_IV_LEN, FRAME_TAG_LEN, TRANSFER_ID_LEN, SESSION_NONCE_LEN, ROOM_KEY_LEN,
   ACK_EVERY, TX_WINDOW, RAM_MODE_MAX_BYTES, ACCEPT_TIMEOUT_MS, ACK_STALL_MS, COMPLETE_TIMEOUT_MS, MAX_FILE_CHUNKS,
   RECONNECT_BASE_MS, RECONNECT_MAX_MS, RECONNECT_STABLE_MS, RELAY_CTRL_RESERVE, RELAY_MIN_REMAINING,
-  RELAY_BUSY_RETRY_MS, ABORT_REASONS, DECLINE_REASONS,
+  RELAY_BUSY_RETRY_MS, ABORT_REASONS, DECLINE_REASONS, encodeQr,
 };`)(shim);
 }
 
@@ -779,6 +779,25 @@ async function lru() {
   return out;
 }
 
+// The share-link QR code (level M, byte mode): text, version, mask and the
+// modules as rows of 0 and 1. Sizes sit on the version edges: 14 bytes is the
+// most version 1 holds, 181 the first that needs version 10 (16-bit length).
+function qr(F) {
+  const r = drbg('qr');
+  const printable = (n) => Array.from({ length: n }, () => String.fromCharCode(32 + r.int(95))).join('');
+  const cases = [
+    ['empty', ''],
+    ['share link', `https://darkp2p.com/#${hex(r.bytes(16))}:${Buffer.from(r.bytes(32)).toString('base64url')}`],
+    ['onion share link', `http://${'a'.repeat(56)}.onion/#${hex(r.bytes(16))}:${Buffer.from(r.bytes(32)).toString('base64url')}`],
+    ['utf-8', 'héllo ✓ 漢字 🙂'],
+    ...[14, 15, 106, 107, 122, 123, 180, 181, 287, 288, 412].map((n) => [`${n} bytes`, printable(n)]),
+  ];
+  return cases.map(([name, text]) => {
+    const q = F.encodeQr(text);
+    return { name, text, version: q.version, mask: q.mask, rows: q.modules.map((row) => row.map((m) => (m ? '1' : '0')).join('')) };
+  });
+}
+
 export async function buildVectors() {
   const F = framing(drbg('unused'));
   return {
@@ -799,6 +818,7 @@ export async function buildVectors() {
     candidates: candidates(F),
     transferKeyCache: await lru(),
     sas: await sas(),
+    qr: qr(F),
   };
 }
 

@@ -247,10 +247,10 @@
       <p>Where the received data goes depends on what the receiving browser supports. The page tries these in order:</p>
       <ol>
         <li><strong>A file you choose.</strong> If the browser has a save-file picker, accepting the offer opens it, and chunks are written straight to that file.</li>
-        <li><strong>The Origin Private File System (OPFS).</strong> Otherwise chunks are written to a temporary file in the browser's private storage for this site. When the transfer is complete the file is handed to the browser as a normal download, and the temporary copy is deleted a minute later. Temporary files left behind by a closed or crashed tab are removed on a later visit once they are a day old.</li>
+        <li><strong>The Origin Private File System (OPFS).</strong> Otherwise chunks are written to a temporary file in the browser's private storage for this site. When the transfer is complete the file is handed to the browser as a normal download, and the temporary copy is deleted on a later visit, once it has been finished for an hour (time for the browser to copy a large file out). Temporary files left behind by a closed or crashed tab are removed on a later visit once they are a day old.</li>
         <li><strong>Memory.</strong> If neither is available, chunks are kept in RAM and saved at the end. This mode is limited to 512 MB, and a larger file is declined automatically.</li>
       </ol>
-      <p>The offer shows which mode will be used. The sender never loads the whole file either: it reads one chunk at a time.</p>
+      <p>The offer shows which mode will be used. The sender never loads the whole file either: it reads about 1 MB at a time and encrypts a few chunks ahead of the one being sent.</p>
       <p>The server sets no size limit on direct transfers. In practice the limit is the receiver's free disk space and, for OPFS, the storage the browser allows the site.</p>
 
       <h2 id="turn">6. When TURN is used</h2>

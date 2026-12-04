@@ -20,6 +20,8 @@ java {
 
 dependencies {
     testImplementation(kotlin("test"))
+    // Test only: an independent decoder for the page's QR codes (the app ships it already).
+    testImplementation(libs.zxing.core)
 }
 
 // Vectors shared with the web client: v3.json is generated from the page by

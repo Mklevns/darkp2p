@@ -205,3 +205,60 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Open questions:**
   1. Windows 11 and some Linux desktops deliver drags from certain apps without `'Files'` in `types` until the drop. Those are left to the browser, as before.
   2. The OPFS grace time (1 h) is a guess at how long a browser can take to copy a very large file out. A file that big still takes up the origin's quota until a later visit.
+
+### Phase 4: Web features (2026-12-04)
+- **Tasks:** 4.A–4.G with both defaults: no service worker, and a handwritten QR encoder. Track D's D0 was held back at the user's request.
+- **Files changed:**
+  - `public/index.html`, `public/manifest.webmanifest` (new), `public/icon-192.png` and `public/icon-512.png` (new, rendered by `scripts/render-images.mjs`), `public/compare.html` and `public/how-it-works.html` (outdated sentences).
+  - `server.js`: serves the manifest and icons, adds `manifest-src 'self'` to the page CSP, and bumps the compare `lastmod`.
+  - `README.md`, `docs/android/TECHNICAL_DESIGN.md` (§1.10 and the D7 row), `docs/improvements/PLAN.md` (as-built notes).
+  - `test/helpers/page.mjs`: a canvas recorder, `document.hidden`/`title`/`visibilitychange`, `window.Notification` and `window.focus`.
+  - `test/vectors/export.mjs` and `v3.json`: a new `qr` group.
+  - `android/protocol`: `QrVectorsTest`, with ZXing core as a test-only dependency.
+  - `android/transport`: `InteropTest` now expects chat with the page (it asserted none). `Harness.kt` gains `WebPage.chat`, `chatLines` and `chatStates`, backed by a new `chat` command in `test/interop/peer.mjs` and `chromium.mjs`.
+  - Tests: `test/caps.test.mjs` (chat), and new `test/transfers.test.mjs`, `test/qr.test.mjs` and `test/alerts.test.mjs`.
+- **Start gate:** the tree was Phase 3's end state: `npm run check` PASS, `npm test` 229/229 PASS, `npm run check:compose` PASS.
+- **4.A several files:**
+  - The picker takes several files, and a drop takes them all. They are offered one after another, and the label shows how many wait (at most 100).
+  - A declined or blocked file does not stop the rest. A cancel, an abort or a lost connection drops the rest with one log line.
+  - The Pro dialog opens for a relay-blocked file only when nothing else is waiting.
+- **4.B speed and ETA:**
+  - Both sides show "512 KB of 1.0 MB • 256 KB/s • 2 s left".
+  - The speed is measured over the last 3 s, at most 256 samples, and is shown only once 250 ms have passed. The line updates at most 4 times a second.
+- **4.C faster sending:**
+  - The sender reads 64 chunks (1,024,000 bytes) per `slice()` and keeps 8 frames encrypted ahead of the one being sent.
+  - The frames on the wire are the same bytes as before: frame `i` is still seq `i+1`, and the page checks it.
+  - A file that shrinks or fails to read mid-send aborts with `disk`.
+  - Speed old vs new in a real browser was **not measured**.
+- **4.D QR code:**
+  - The encoder is about 250 lines in the framing block: byte mode, level M, versions 1–15 (up to 412 bytes; a share link needs 6–8). The mask is chosen by the standard penalty.
+  - A "QR" button draws it on a canvas with a 4-module quiet zone. No image is requested, and the link is not logged.
+  - Checked three ways:
+    - ZXing 3.5.4's decoder reads all 15 vectors to the exact bytes at level M with **0 errors corrected** (`QrVectorsTest`, which runs here because `:protocol` is pure JVM).
+    - A scratch run of 48 more cases across every version edge passed the same way.
+    - ZXing's full detector scanned the canvas pixels rendered in headless Chromium back to the share link.
+- **4.E background alerts:**
+  - An offer or a chat message in a hidden tab puts a count in the title ("(2) New chat message — …"), which clears when the tab is shown again.
+  - A notification appears only after the user ticks "Notify me…", which asks for permission. A refusal unticks the box. The choice is remembered only while the permission holds.
+  - The notification says "A file is being offered" or "New chat message", never a file name or message text, because the system may keep its notification history.
+  - A screen wake lock is held while a file is sent (the whole queue) or received after Accept, released when it ends, and taken again when the tab returns. A refusal is ignored.
+- **4.F chat:**
+  - The page's hello offers `["chat","sas"]` and implements TECHNICAL_DESIGN §1.10 exactly, so chat works page ↔ app and page ↔ page.
+  - The chat box shows only when both sides offer it. Only the next frame number of the peer's single stream is accepted. At most 8 messages wait for a receipt, each is at most 8192 bytes, and on the relay a message is refused when it would leave less than 4096 bytes of budget.
+  - When the session changes, unconfirmed messages are marked "not confirmed (connection renewed)".
+  - Text is set with `textContent` and never logged. A refused chat frame never ends a transfer.
+- **4.G installable:**
+  - `manifest.webmanifest` (standalone, `start_url` `/`) and 192 and 512 px icons are served from memory like the other assets.
+  - There is no service worker, so every start loads the current page from the server. A browser that requires a service worker before it offers "Install" can still add the page to the home screen.
+- **Tests:** 229 → 250. caps has 4 chat tests (replacing the old refusal test), transfers 8, qr 4, alerts 5, static 1.
+- **End gate:**
+  - `npm run check` PASS.
+  - `npm test` 250/250 PASS, including the Chromium tests.
+  - `npm run check:compose` PASS.
+  - `./gradlew :protocol:check checkStructure` PASS: the module graph, protocol purity, forbidden APIs, dependencies and tests checks, and all `:protocol` tests including `QrVectorsTest`.
+- **SKIPPED:** the Android SDK modules (`:transport`, `:storage`, `:service`, `:app`), because this container has no Android SDK, as in Phase 2. Only `:transport`'s tests changed:
+  - `InteropTest` now checks app ↔ page chat both ways, receipts on both sides, no chat text in the page's log, and the readiness flag `chat = true` with the page.
+  - It is **not compiled or run here**; CI runs it on the push.
+  - Its new driver command was exercised here instead: a Node page and a Chromium page chatted both ways through `peer.mjs`, with receipts and no errors.
+- **Open questions:**
+  1. The 1 MB read block and 8-frame lead were chosen, not tuned. Measuring them in Chromium and Firefox on a real link would show whether larger blocks help.

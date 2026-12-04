@@ -66,7 +66,14 @@ export async function loadChromiumPage({ port, hash, forceWsRelay }) {
         dropEnabled: !(await page.$eval('#fileInput', (e) => e.disabled)),
         logs: all.map((l) => l.text), errors: all.filter((l) => l.cls === 'err').map((l) => l.text),
         sockets: -1, downloads: downloads.length,
+        chatVisible: await page.isVisible('#chatBox'),
+        chat: await page.$$eval('#chatLog .chat-line', (els) => els.map((e) => e.children[0].textContent)),
+        chatStates: await page.$$eval('#chatLog .chat-state', (els) => els.map((e) => e.textContent)),
       };
+    },
+    async chat(text) {
+      await page.fill('#chatInput', text);
+      await page.click('#chatSendBtn');
     },
     async send({ name, bytes, mime }) {
       // Playwright takes at most 50 MB as a buffer; larger files go through a temporary file.

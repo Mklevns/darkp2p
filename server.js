@@ -340,6 +340,7 @@ function buildPageCsp(html) {
     `script-src ${hashes.length ? hashes.join(' ') : "'none'"}`,
     "style-src 'unsafe-inline'",
     "img-src 'self'",
+    "manifest-src 'self'",
     `connect-src ${[...connect].join(' ')}`,
     "base-uri 'none'",
     "form-action 'none'",
@@ -413,7 +414,7 @@ const SITE_PAGES = [
   { path: '/how-it-works', file: 'how-it-works.html', lastmod: '2026-12-04' },
   { path: '/security', file: 'security.html', lastmod: '2026-12-04' },
   { path: '/tor', file: 'tor.html', lastmod: '2026-11-22' },
-  { path: '/compare', file: 'compare.html', lastmod: '2026-11-22' },
+  { path: '/compare', file: 'compare.html', lastmod: '2026-12-04' },
   { path: '/abuse', file: 'abuse.html', lastmod: '2026-11-22' },
 ];
 
@@ -433,6 +434,7 @@ const TYPE_JSON = 'application/json; charset=utf-8';
 const TYPE_XML = 'application/xml; charset=utf-8';
 const TYPE_PNG = 'image/png';
 const TYPE_SVG = 'image/svg+xml';
+const TYPE_MANIFEST = 'application/manifest+json';
 
 // Fixed files served from memory: the social card, the icons, and any
 // IndexNow key file (public/<32 hex>.txt, whose content is the key). Link
@@ -441,6 +443,11 @@ const ASSET_FILES = [
   ['og-image.png', TYPE_PNG],
   ['favicon.svg', TYPE_SVG],
   ['apple-touch-icon.png', TYPE_PNG],
+  // Installing the page as an app (no service worker: every start loads the
+  // page from the server, as a tab does).
+  ['manifest.webmanifest', TYPE_MANIFEST],
+  ['icon-192.png', TYPE_PNG],
+  ['icon-512.png', TYPE_PNG],
 ];
 const INDEXNOW_KEY_FILE_RE = /^[a-f0-9]{32}\.txt$/;
 const ASSET_HEADERS = {

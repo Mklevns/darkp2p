@@ -85,7 +85,14 @@ function nodePage(opts) {
         label: p.label, mode: p.modeBadge, ip: p.ipBadge, dropEnabled: p.dropEnabled,
         logs: p.logs.map((l) => l.text), errors: p.logs.filter((l) => l.cls === 'err').map((l) => l.text),
         sockets: p.sockets.length, downloads: p.downloads.length,
+        chatVisible: !p.el('chatBox').hidden,
+        chat: p.el('chatLog').children.map((l) => l.children[0].textContent),
+        chatStates: p.el('chatLog').children.filter((l) => l.chatState).map((l) => l.chatState.textContent),
       };
+    },
+    async chat(text) {
+      p.el('chatInput').value = text;
+      p.el('chatSendBtn').onclick();
     },
     async send({ name, bytes, mime }) {
       p.chooseFile({
@@ -180,6 +187,11 @@ const commands = {
   },
   async clickDropzone({ id }) {
     await page(id).clickDropzone();
+    return {};
+  },
+  // Types a chat message and sends it (the chat box must be showing).
+  async chat({ id, text }) {
+    await page(id).chat(text);
     return {};
   },
 };

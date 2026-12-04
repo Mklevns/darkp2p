@@ -103,10 +103,12 @@ The review found that one client can make the server run out of memory. Every ro
 * **4.F Chat with Android.**
   * Offer `"caps":["chat"]` in the hello and implement the chat stream of TECHNICAL_DESIGN §1.10.
   * Show the chat box only when both sides offer it.
+  * *As built:* the page's hello offers `["chat","sas"]`, so chat also works page ↔ page. §1.10 now describes it as an extension of both clients.
 * **4.G Installable page.** Add a web app manifest and icons.
 * **Decisions:**
   * 4.G service worker. *Default:* none. A cached page would make a malicious update stick, and it gives no trust anchor.
   * 4.D: a handwritten QR encoder (about 400 lines, tested) versus a vendored, hash-pinned library. *Default:* handwritten, because of rule 5.
+  * *Decided (user, 2026-12-04):* both defaults. No service worker, and a handwritten encoder (about 250 lines). ZXing decodes the encoder's output in `:protocol`'s `QrVectorsTest`, which uses ZXing as a test-only dependency.
 * **Gate:** the standard gate, the Chromium interop run, and `./gradlew check`.
 
 ## Phase 5: Server hardening, second pass

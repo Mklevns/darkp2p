@@ -91,6 +91,17 @@ class FakeElement {
     };
   }
 
+  // A 2D context that records what was painted: fillRect calls and their colour.
+  getContext(kind) {
+    if (kind !== '2d') return null;
+    this.painted = [];
+    const painted = this.painted;
+    return {
+      fillStyle: '#000000',
+      fillRect(x, y, w, h) { painted.push({ x, y, w, h, color: this.fillStyle }); },
+    };
+  }
+
   get textContent() { return this.#text; }
   set textContent(v) {
     this.#text = String(v);
@@ -258,7 +269,7 @@ export function createFakeRtcNet() {
 // 'back_forward'). `navigator` stands in for the browser's (clipboard, share).
 export function loadPage({ port, hash = '', search = '', lazyLocation = false, forceWsRelay = false,
   hideIp = false, rtc = null, storage = {}, noSubtle = false, noWebSocket = false,
-  session = new Map(), navigationType = 'navigate', navigator = {}, blockStorage = false }) {
+  session = new Map(), navigationType = 'navigate', navigator = {}, blockStorage = false, Notification = undefined }) {
   const page = {
     logs: [],        // { text, cls } in order
     events: [],      // log lines, drop enable/disable and label changes, in order
@@ -300,10 +311,23 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
     },
     querySelector: (sel) => el(`query:${sel}`),
     querySelectorAll: () => [],
-    addEventListener() {},
+    addEventListener: (type, fn) => page.documentListeners.set(type, fn),
     get activeElement() { return page.activeElement; },
+    get hidden() { return page.hidden; },
+    get visibilityState() { return page.hidden ? 'hidden' : 'visible'; },
+    title: 'DarkP2P',
   };
   page.activeElement = null;
+  page.document = document;
+  // What the page registered on document ('keydown', 'visibilitychange').
+  page.documentListeners = new Map();
+  // The tab in the background or not; fires visibilitychange like a browser.
+  page.hidden = false;
+  page.setHidden = (hidden) => {
+    page.hidden = hidden;
+    const fn = page.documentListeners.get('visibilitychange');
+    if (fn) fn({ type: 'visibilitychange' });
+  };
 
   let currentHash = hash;
   let currentSearch = search;
@@ -434,6 +458,8 @@ export function loadPage({ port, hash = '', search = '', lazyLocation = false, f
   const window = {
     addEventListener: (type, fn) => page.windowListeners.set(type, fn),
     confirm: (msg) => { page.confirms.push(msg); return page.confirmAnswer; },
+    focus: () => { page.windowFocused = (page.windowFocused || 0) + 1; },
+    Notification,
   };
   const pageCrypto = noSubtle
     ? { getRandomValues: (a) => globalThis.crypto.getRandomValues(a) }
