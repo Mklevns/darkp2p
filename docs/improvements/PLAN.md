@@ -133,6 +133,7 @@ The review found that one client can make the server run out of memory. Every ro
   * 5.H IPv6 aggregate limit per /48. Mobile carriers can put many subscribers in one /48. *Default:* not built.
   * 5.I Per-circuit limits on the onion listener (tor `HiddenServiceExportCircuitID haproxy`, plus PROXY-protocol parsing). *Default:* build it, so one Tor client cannot lock the onion mirror out.
   * 5.J HSTS `preload`. This is a long-term commitment to HTTPS on every subdomain. *Default:* not added.
+  * *Decided (user, 2026-12-04):* the defaults for 5.H–5.J. For 5.G the user left the old tokens to our discretion, since none had been sold: only `v2.` tokens are accepted, with no grace period for the first format. A key ID and `PRO_TOKEN_SECRET_PREVIOUS` allow rotation. No revocation list and no per-token room limit.
 * **Gate:** the standard gate.
 
 ## Phase 6: CI, supply chain and operations

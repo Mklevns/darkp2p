@@ -11,9 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   startServer,
+  freePort,
   finishedIpn,
   postIpn,
   TEST_PRO_TOKEN_SECRET,
+  mintTestToken,
   TEST_NOWPAYMENTS_API_KEY,
 } from './helpers/server.mjs';
 
@@ -171,8 +173,7 @@ function checkout(body, headers = { 'Content-Type': 'application/json' }) {
 
 // exp = settlement time (updated_at) + tier days.
 function expectedToken(anchorS, days) {
-  const exp = String(anchorS + days * 86400);
-  return `${exp}.${createHmac('sha256', TEST_PRO_TOKEN_SECRET).update(exp).digest('hex')}`;
+  return mintTestToken(anchorS + days * 86400);
 }
 
 const createdS = (paymentId) => Math.floor(Date.parse(payments.get(paymentId).created_at) / 1000);
@@ -445,7 +446,7 @@ test('token lifetime runs from settlement (updated_at), not from created_at', { 
   const c = await claimP(slow);
   assert.equal(c.status, 200);
   assert.equal(c.body.token, expectedToken(settledS(slow), 1));
-  assert.ok(Number(c.body.token.split('.')[0]) > now() + 23 * 3600);
+  assert.ok(Number(c.body.token.split('.')[2]) > now() + 23 * 3600);
 
   // The same through a lookup, with updated_at as a millisecond number.
   const viaLookup = addPayment({ created_at: iso(now() - 40 * 3600), updated_at: (now() - 300) * 1000 });
@@ -621,6 +622,89 @@ test('checkouts share one global budget', { skip }, async () => {
   }
 });
 
+// --- Phase 5 (docs/improvements/PLAN.md) ----------------------------------
+
+test('5.C a checkout from the onion listener returns the buyer to the onion origin', { skip }, async () => {
+  const ONION = 'abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion';
+  const onionPort = await freePort();
+  const fresh = await boot({ ONION_HOST: ONION, ONION_PORT: String(onionPort) });
+  try {
+    for (const [port, back] of [[onionPort, `http://${ONION}/`], [fresh.port, 'https://test.local/']]) {
+      const res = await fetch(`http://127.0.0.1:${port}/api/checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier: 'pro-1d' }),
+      });
+      assert.equal(res.status, 200);
+      await res.arrayBuffer();
+      const sent = invoicesCreated.at(-1);
+      assert.equal(sent.success_url, back);
+      assert.equal(sent.cancel_url, back);
+      // NOWPayments must reach the IPN URL, so it is always the clearnet one.
+      assert.equal(sent.ipn_callback_url, 'https://test.local/webhook/nowpayments');
+    }
+  } finally {
+    allLogs.push(fresh.logs.all);
+    await fresh.stop();
+  }
+});
+
+test('5.A the webhook is rate-limited per client before any parsing', { skip }, async () => {
+  const fresh = await boot();
+  try {
+    const codes = [];
+    for (let i = 0; i < 121; i++) {
+      const res = await fetch(`http://127.0.0.1:${fresh.port}/webhook/nowpayments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-nowpayments-sig': '0'.repeat(128) },
+        body: '{"payment_status":"waiting"}',
+      });
+      codes.push(res.status);
+      if (res.status === 429) assert.equal(res.headers.get('retry-after'), '60');
+      await res.arrayBuffer();
+    }
+    assert.deepEqual(codes.slice(0, 120), new Array(120).fill(401), 'bad signatures, but served');
+    assert.equal(codes[120], 429);
+    // Another client is not affected.
+    const other = await fetch(`http://127.0.0.1:${fresh.port}/webhook/nowpayments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.99.0.1' },
+      body: '{}',
+    });
+    assert.equal(other.status, 401);
+  } finally {
+    allLogs.push(fresh.logs.all);
+    await fresh.stop();
+  }
+});
+
+test('5.A deeply nested JSON gets a 400, not a stack overflow; normal nesting still verifies', { skip }, async () => {
+  for (const depth of [33, 10_000, 30_000]) {
+    const body = `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`;
+    const res = await fetch(`http://127.0.0.1:${srv.port}/webhook/nowpayments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-nowpayments-sig': '0'.repeat(128), 'X-Forwarded-For': `10.98.0.${depth % 250}` },
+      body,
+    });
+    assert.equal(res.status, depth > 13_000 ? 413 : 400, `depth ${depth}`);
+    await res.arrayBuffer();
+  }
+  // Arrays count too.
+  const arr = await fetch(`http://127.0.0.1:${srv.port}/webhook/nowpayments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.98.1.1' },
+    body: `{"x":${'['.repeat(40)}${']'.repeat(40)}}`,
+  });
+  assert.equal(arr.status, 400);
+  // A signed IPN with some nesting (well under the limit) is still accepted.
+  const id = addPayment();
+  const ipn = { ...payments.get(id), extra: { a: { b: [1, { c: 2 }] } } };
+  const ok = await postIpn(srv.port, ipn);
+  assert.equal(ok.status, 200);
+  // The server is still up.
+  assert.equal((await fetch(`http://127.0.0.1:${srv.port}/health`)).status, 200);
+});
+
 test('logs contain no payment/invoice/order ID, token, API key or lookup URL', { skip }, async () => {
   await new Promise((r) => setTimeout(r, 100));
   const logs = allLogs.join('') + srv.logs.all;
@@ -629,7 +713,7 @@ test('logs contain no payment/invoice/order ID, token, API key or lookup URL', {
   assert.ok(sensitive.size > 20, 'tests recorded the IDs to look for');
   for (const id of sensitive) assert.ok(!logs.includes(id), 'payment, invoice or order ID in logs');
   assert.ok(!logs.includes(tokenT), 'token in logs');
-  assert.ok(!logs.includes(tokenT.split('.')[1]), 'token signature in logs');
+  assert.ok(!logs.includes(tokenT.split('.')[3]), 'token signature in logs');
   assert.ok(!logs.includes(TEST_NOWPAYMENTS_API_KEY), 'API key in logs');
   assert.ok(!logs.includes('/v1/payment'), 'lookup URL in logs');
   assert.ok(!logs.includes('nowpayments.test'), 'invoice URL in logs');

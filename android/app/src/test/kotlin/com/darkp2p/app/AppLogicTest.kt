@@ -132,8 +132,8 @@ class AppLogicTest {
         assertEquals("50.0 MB", RoomTexts.size(50L * 1024 * 1024))
         assertEquals("4.00 GB", RoomTexts.size(4L * 1024 * 1024 * 1024))
 
-        assertEquals(1999999999L, RoomTexts.tokenExpiry("1999999999.${"a".repeat(64)}"))
-        for (bad in listOf("", "abc.def", ".abc", "12x.abc", "9".repeat(13) + ".a")) assertNull(RoomTexts.tokenExpiry(bad), bad)
+        assertEquals(1999999999L, RoomTexts.tokenExpiry("v2.0a1b2c3d.1999999999.${"a".repeat(64)}"))
+        for (bad in listOf("", "abc.def", ".abc", "12x.abc", "9".repeat(13) + ".a", "1999999999.${"a".repeat(64)}")) assertNull(RoomTexts.tokenExpiry(bad), bad)
 
         assertEquals(LocalPolicy(), Prefs(secure = false).policy)
         // Tor mode switches WebRTC off whatever else is set.
@@ -162,12 +162,14 @@ class AppLogicTest {
     @Test
     fun `only text in the form the server issues is taken as a Pro token`() {
         val sig = "0123456789abcdef".repeat(4)
-        assertTrue(RoomTexts.isTokenShaped("1800000000.$sig"))
-        assertTrue(RoomTexts.isTokenShaped("  1800000000.${sig.uppercase()}\n"))
-        assertEquals(1_800_000_000L, RoomTexts.tokenExpiry("1800000000.$sig"))
+        val kid = "v2.0a1b2c3d"
+        assertTrue(RoomTexts.isTokenShaped("$kid.1800000000.$sig"))
+        assertTrue(RoomTexts.isTokenShaped("  ${kid.uppercase()}.1800000000.${sig.uppercase()}\n"))
+        assertEquals(1_800_000_000L, RoomTexts.tokenExpiry("$kid.1800000000.$sig"))
         for (bad in listOf(
-            "", " ", "not-a-real-token", sig, "1800000000", "1800000000.", ".$sig", "1800000000.${sig.dropLast(1)}",
-            "1800000000.${sig}0", "1800000000.${"g".repeat(64)}", "1234567890123.$sig", "1800000000.$sig.$sig", "18000 00000.$sig",
+            "", " ", "not-a-real-token", sig, "1800000000", "$kid.1800000000.", "$kid..$sig", "$kid.1800000000.${sig.dropLast(1)}",
+            "$kid.1800000000.${sig}0", "$kid.1800000000.${"g".repeat(64)}", "$kid.1234567890123.$sig", "$kid.1800000000.$sig.$sig",
+            "$kid.18000 00000.$sig", "1800000000.$sig", "v3.0a1b2c3d.1800000000.$sig", "v2.0a1b2c3.1800000000.$sig",
         )) {
             assertFalse(RoomTexts.isTokenShaped(bad), bad)
         }

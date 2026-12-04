@@ -262,3 +262,64 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - Its new driver command was exercised here instead: a Node page and a Chromium page chatted both ways through `peer.mjs`, with receipts and no errors.
 - **Open questions:**
   1. The 1 MB read block and 8-frame lead were chosen, not tuned. Measuring them in Chromium and Firefox on a real link would show whether larger blocks help.
+
+### Phase 5: Server hardening, second pass (2026-12-04)
+- **Tasks:** 5.A–5.F and 5.I, with the defaults for 5.H–5.J. For 5.G the user left the old tokens to our discretion, since none were sold: only `v2.` tokens are accepted.
+- **Files changed:**
+  - `server.js`, `docker-compose.yml` (`ONION_PROXY_PROTOCOL=1`, `stop_grace_period: 30s`), `tor/torrc` (`HiddenServiceExportCircuitID haproxy`), `.env.example`.
+  - `README.md`: settings, health and metrics, payments, token format and rotation, upgrade steps 8–10. `docs/improvements/PLAN.md` (decisions), `docs/android/TECHNICAL_DESIGN.md` (the join token shape).
+  - Android: `RoomTexts.kt` (token shape and expiry), `AppLogicTest`; `VaultTest`, `ClaimsTest` and `ServerApiTest` fixtures moved to the v2 shape.
+  - Tests:
+    - `test/helpers/server.mjs`: `mintTestToken`, and `DRAIN_MS=0` by default. `test/interop/peer.mjs` gets the same.
+    - New `test/helpers/ws.mjs`.
+    - New `test/tokens.test.mjs` and `test/hardening.test.mjs`.
+    - `baseline`, `claim`, `relay`, `static` and `compose` updated.
+- **Start gate:** `npm run check` PASS, `npm test` 250/250 PASS, `npm run check:compose` PASS.
+- **5.G tokens:**
+  - The format is `v2.<key ID>.<expiry>.<signature>`. The key ID is the first 8 hex of HMAC(secret, `darkp2p/pro-token/key-id`); the signature is HMAC-SHA256 over `v2.<key ID>.<expiry>`.
+  - `PRO_TOKEN_SECRET_PREVIOUS` keeps the previous secret's tokens valid while the current secret mints new ones.
+  - The first format is refused, and the README upgrade step says how a self-hoster replaces any tokens they issued.
+  - No revocation list and no per-token room limit (not in the default).
+  - The Android app's shape check and expiry parser follow the new format.
+- **5.A webhook:**
+  - A per-client limit of 120 per minute (onion clients together 120) is checked before the body is read, so a refused client costs no parse and no HMAC. The answer is 429 with `Retry-After`, which NOWPayments retries.
+  - IPN JSON nested deeper than 32 levels gets 400. The check is iterative.
+  - The old recursive sort threw `RangeError` from a depth of 5,000 (checked); the test sends depths of 33, 10,000 and 30,000.
+  - The claim, checkout and webhook limiters now share one fixed-window helper.
+- **5.B relay fairness:**
+  - A client bucket (IPv4 address or IPv6 /64) holds at most `MAX_RELAY_ROOMS_PER_CLIENT` (3) relay rooms. More get the existing `relay-busy`, which both clients already retry.
+  - Free-room relay bytes are also charged to the sender's bucket over a rolling window (`RELAY_CLIENT_FREE_MB`, default 4 × the room cap = 200 MB, over `RELAY_CLIENT_WINDOW_HOURS` 24, in hourly slots, at most 20,000 buckets).
+  - `ready`'s `wsRelayRemaining` is the smaller of the room's and the peers' remaining budget, so clients plan with the real figure and no client change is needed.
+  - Pro rooms and onion clients are exempt.
+- **5.C:** a checkout over the onion listener sets `success_url`/`cancel_url` to `http://<ONION_HOST>/`. The IPN URL stays clearnet.
+- **5.D:** `Permissions-Policy` now also denies `payment`, `usb`, `serial`, `hid`, `display-capture`, `browsing-topics` and `interest-cohort`.
+  - `bluetooth` is left out: Chromium logs "Unrecognized feature: 'bluetooth'" for it, checked in headless Chromium.
+  - `screen-wake-lock` stays allowed, because the page uses it.
+- **5.E drain:**
+  - On SIGTERM the listeners stop accepting. Each room is closed at a random moment within `DRAIN_MS` (10 s), both peers together, with `1012 Server restarting`. Whatever is left is cut off 5 s later.
+  - Compose's `stop_grace_period` is now 30 s.
+  - The page and the app reconnect on any close with their jittered back-off, so no client change is needed.
+- **5.F health and metrics:**
+  - `/health` keeps `ok` as its first line, for the container healthcheck, then `connections:` and `relay:` as `low`/`high`/`full`. The levels are coarse on purpose: exact counts on a public, quiet server would show when one person connects.
+  - Exact aggregate counters (Prometheus text) are on `127.0.0.1:METRICS_PORT/metrics` only. It is off by default.
+- **5.I onion circuits:**
+  - With `ONION_PROXY_PROTOCOL=1` (compose), the onion port is a TCP listener that requires tor's PROXY v1 line, up to 107 bytes and within 5 s, and hands the socket to the onion HTTP server.
+  - Each circuit (its address, hashed with the boot salt and never logged) gets the clearnet per-client limits for connections, claims, checkouts and the webhook, under the existing shared onion totals.
+  - `PROXY UNKNOWN` is the shared bucket. A missing or malformed line drops the connection.
+- **Tests:** 250 → 263.
+  - tokens: 3.
+  - hardening: 6 (relay bytes per client, relay rooms per client, onion circuit limits, PROXY parsing, health and metrics, drain).
+  - claim: 3 (onion return URL, webhook limit, deep JSON).
+  - static: 1 (headers).
+  - `/health` and compose assertions were updated.
+- **End gate:**
+  - `npm run check` PASS.
+  - `npm test` 263/263 PASS.
+  - `npm run check:compose` PASS.
+  - `./gradlew :protocol:check checkStructure` PASS.
+- **SKIPPED:**
+  - The Android SDK modules, as before (no SDK here). The token-shape change in `:app` (`RoomTexts`, `AppLogicTest`) and the v2 fixtures in `:storage` and `:transport` tests are **not compiled or run here**; CI runs them on the push.
+  - **Not tested against a real tor:** there is no tor binary here. The PROXY parser was written to the PROXY v1 spec, accepts any valid source address, and was tested with lines in the form tor documents (`PROXY TCP6 fc00:dead:beef:4dad::…`). After deploying, open the onion address once. If it fails, recreate `tor` and `darkp2p` together (upgrade step 9).
+- **Open questions:**
+  1. The relay byte allowance per client (200 MB a day by default) also applies to people behind one NAT, such as an office or a carrier, who share an address. Pro rooms are exempt, and `RELAY_CLIENT_FREE_MB=0` turns it off.
+  2. Per-circuit limits slow down one Tor client but not a determined one: a new circuit is cheap. The shared onion totals remain the real ceiling.

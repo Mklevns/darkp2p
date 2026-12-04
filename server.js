@@ -75,11 +75,21 @@ const ONION_HOST = envStr('ONION_HOST').toLowerCase();
 // Dedicated listener for Tor hidden-service traffic. Anything arriving on it
 // is onion traffic, whatever its Host header says. 0 disables it.
 const ONION_PORT = envInt('ONION_PORT', 0, 0, 65535);
+// tor's "HiddenServiceExportCircuitID haproxy" prefixes every onion connection
+// with a PROXY protocol v1 line that names its circuit. With this on, the
+// onion listener requires that line and limits each circuit like a clearnet
+// address (5.I in docs/improvements/PLAN.md).
+const ONION_PROXY_PROTOCOL = ['1', 'true'].includes(envStr('ONION_PROXY_PROTOCOL').toLowerCase());
+// Aggregate counters in Prometheus text format, on 127.0.0.1 only. 0 = off.
+const METRICS_PORT = envInt('METRICS_PORT', 0, 0, 65535);
 const TURN_HOST = envStr('TURN_HOST').toLowerCase();
 const TURN_SECRET = envStr('TURN_SECRET');
 const TURN_TTL = envInt('TURN_TTL', 3600, 60, 86400);
 const STUN_URLS = envStr('STUN_URLS'); // optional, comma-separated stun: URLs
 const PRO_TOKEN_SECRET = envStr('PRO_TOKEN_SECRET');
+// The secret before the last rotation: tokens it signed stay valid until they
+// expire. New tokens are always signed with PRO_TOKEN_SECRET.
+const PRO_TOKEN_SECRET_PREVIOUS = envStr('PRO_TOKEN_SECRET_PREVIOUS');
 const PRO_TOKEN_DAYS = envInt('PRO_TOKEN_DAYS', 30, 1, 3650);
 // NOWPayments. Checkout and minting are enabled only with an API key, which
 // then also requires the IPN secret.
@@ -129,6 +139,15 @@ const MAX_ONION_CHECKOUTS_PER_WINDOW = 60; // all onion clients share one bucket
 const MAX_CHECKOUT_CLIENTS = 10_000; // tracked client buckets; oldest evicted first
 const MAX_CHECKOUT_BYTES = 4 * 1024;
 const MAX_CLAIM_CLIENTS = 10_000; // tracked claim buckets; oldest evicted first
+// NOWPayments posts every IPN from a few addresses, so this is far above any
+// real sales volume; it bounds the HMAC-SHA512 work one client can cause.
+const WEBHOOK_WINDOW_MS = 60_000;
+const MAX_WEBHOOKS_PER_WINDOW = 120;
+const MAX_ONION_WEBHOOKS_PER_WINDOW = 120; // all onion clients share one bucket
+const MAX_WEBHOOK_CLIENTS = 10_000;
+// Deepest JSON accepted in an IPN (NOWPayments sends 1 level): deeper input
+// is refused before the recursive key sort and stringify could overflow.
+const MAX_WEBHOOK_JSON_DEPTH = 32;
 // Tracked connection buckets. Only idle ones (no open socket) are evicted,
 // oldest first; buckets with open sockets are bounded by MAX_TOTAL_CONNS.
 const MAX_TRACKED_CLIENTS = 20_000;
@@ -143,7 +162,13 @@ const HEARTBEAT_MS = envInt('HEARTBEAT_MS', 30_000, 1000, 300_000);
 // receiver has stopped reading: its queued data is pinned in our RAM.
 const RELAY_STALL_MS = envInt('RELAY_STALL_MS', 60_000, 1000, 600_000);
 const SWEEP_MS = envInt('SWEEP_MS', 5 * 60 * 1000, 1000, 3600_000); // also the stats interval
-const SHUTDOWN_GRACE_MS = 5_000;
+// On SIGTERM rooms are closed at random times over this long, so clients do
+// not all reconnect in the same instant; whatever is left is cut off
+// SHUTDOWN_HARD_MS later. Compose's stop_grace_period must cover both.
+const DRAIN_MS = envInt('DRAIN_MS', 10_000, 0, 120_000);
+const SHUTDOWN_HARD_MS = 5_000;
+const PROXY_HEADER_TIMEOUT_MS = 5_000;
+const PROXY_HEADER_MAX = 107; // the longest PROXY v1 line, CRLF included
 // How long a minted token stays claimable by invoice ID.
 const CLAIM_TTL_MS = envInt('CLAIM_TTL_HOURS', 48, 1, 168) * 3600e3;
 const INVOICE_DEDUPE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -173,6 +198,15 @@ const RELAY_LOW_WATER = 128 * 1024;
 const MAX_NP_LOOKUPS_PER_WINDOW = envInt('NOWPAYMENTS_MAX_LOOKUPS_PER_MIN', 60, 1, 6000);
 const MAX_NP_CHECKOUTS_PER_WINDOW = envInt('NOWPAYMENTS_MAX_CHECKOUTS_PER_MIN', 30, 1, 6000);
 const MAX_RELAY_ROOMS = envInt('MAX_RELAY_ROOMS', 50, 1, 10000); // rooms with relayActive
+// Relay fairness per client bucket (IPv4 address or IPv6 /64; onion clients
+// share one bucket and are exempt from both). A bucket may hold this many
+// active relay rooms at once...
+const MAX_RELAY_ROOMS_PER_CLIENT = envInt('MAX_RELAY_ROOMS_PER_CLIENT', 3, 1, 10000);
+// ...and may send this much through free rooms per rolling window, so a fresh
+// room ID does not buy a fresh free cap. 0 turns the byte limit off.
+const RELAY_CLIENT_FREE = envInt('RELAY_CLIENT_FREE_MB', 4 * Math.floor(RELAY_CAP_FREE / MB), 0, 1024 * 1024) * MB;
+const RELAY_CLIENT_WINDOW_H = envInt('RELAY_CLIENT_WINDOW_HOURS', 24, 1, 168);
+const HOUR_MS = 3600_000;
 const MIN_THROTTLE_MS = 25;
 // A relay room with no relayed frame for this long gives its slot back, so
 // idle tabs cannot hold all MAX_RELAY_ROOMS slots. Longer than the client's
@@ -239,6 +273,8 @@ function validateConfig() {
     fatal('ONION_HOST is set but ONION_PORT is not: onion traffic would share the clearnet listener');
   }
   if (ONION_PORT === PORT) fatal('ONION_PORT must differ from PORT');
+  if (ONION_PROXY_PROTOCOL && ONION_PORT === 0) fatal('ONION_PROXY_PROTOCOL is set but ONION_PORT is not');
+  if (METRICS_PORT && (METRICS_PORT === PORT || METRICS_PORT === ONION_PORT)) fatal('METRICS_PORT must differ from PORT and ONION_PORT');
   if (ONION_PORT > 0 && !ONION_HOST) {
     logWarn('ONION_PORT is set without ONION_HOST: onion traffic is isolated, but Onion-Location and the onion CSP origin are disabled');
   }
@@ -254,6 +290,12 @@ function validateConfig() {
   }
   if (NOWPAYMENTS_IPN_SECRET && !NOWPAYMENTS_API_KEY) {
     fatal('NOWPAYMENTS_IPN_SECRET is set but NOWPAYMENTS_API_KEY is not');
+  }
+  if (PRO_TOKEN_SECRET_PREVIOUS && !PRO_TOKEN_SECRET) {
+    fatal('PRO_TOKEN_SECRET_PREVIOUS is set but PRO_TOKEN_SECRET is not');
+  }
+  if (PRO_TOKEN_SECRET_PREVIOUS && PRO_TOKEN_SECRET_PREVIOUS === PRO_TOKEN_SECRET) {
+    fatal('PRO_TOKEN_SECRET_PREVIOUS must differ from PRO_TOKEN_SECRET');
   }
   if (NOWPAYMENTS_API_KEY && !PRO_TOKEN_SECRET) {
     fatal('NOWPAYMENTS_API_KEY is set but PRO_TOKEN_SECRET is not: paid checkouts could not mint tokens');
@@ -287,6 +329,7 @@ function validateConfig() {
   for (const [name, value] of [
     ['TURN_SECRET', TURN_SECRET],
     ['PRO_TOKEN_SECRET', PRO_TOKEN_SECRET],
+    ['PRO_TOKEN_SECRET_PREVIOUS', PRO_TOKEN_SECRET_PREVIOUS],
     ['NOWPAYMENTS_IPN_SECRET', NOWPAYMENTS_IPN_SECRET],
   ]) {
     if (value && value.length < 32) logWarn(`${name} is shorter than 32 characters`);
@@ -502,7 +545,14 @@ const BASE_HEADERS = {
   'Referrer-Policy': 'no-referrer',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  // Everything the site never uses. Not listed, because the page uses it:
+  // screen-wake-lock (held during a transfer). Notifications are not a
+  // Permissions-Policy feature, and Chromium logs a warning for "bluetooth"
+  // (not a feature it knows), so that one is left out.
+  'Permissions-Policy': [
+    'camera=()', 'microphone=()', 'geolocation=()', 'payment=()', 'usb=()', 'serial=()', 'hid=()',
+    'display-capture=()', 'browsing-topics=()', 'interest-cohort=()',
+  ].join(', '),
 };
 
 function respond(req, res, status, contentType, body, extraHeaders) {
@@ -600,7 +650,12 @@ function isOnionSocket(req) {
 // Tor forwards raw TCP without appending a trusted proxy hop.
 function getClientIdentity(req) {
   if (isOnionSocket(req)) {
-    return { key: 'onion', isOnion: true };
+    // With a circuit from the PROXY line, each circuit is its own client; all
+    // onion clients together still share the 'onion' totals.
+    const circuit = req.socket.onionCircuit;
+    if (!circuit) return { key: 'onion', isOnion: true };
+    const key = `onion:${crypto.createHmac('sha256', BOOT_SALT).update(circuit).digest('hex').slice(0, 16)}`;
+    return { key, isOnion: true };
   }
 
   const remote = normalizeIp(req.socket.remoteAddress);
@@ -625,25 +680,33 @@ function getClientIdentity(req) {
 const ipState = new Map(); // clientKey -> { active, timestamps[] }; capped at MAX_TRACKED_CLIENTS
 const claimHits = new Map(); // clientKey -> { count, resetAt }; capped at MAX_CLAIM_CLIENTS
 const checkoutHits = new Map(); // clientKey -> { count, resetAt }; capped at MAX_CHECKOUT_CLIENTS
+const webhookHits = new Map(); // clientKey -> { count, resetAt }; capped at MAX_WEBHOOK_CLIENTS
 let totalConns = 0;
 
 // Interval counters for the periodic stats line. Aggregates only: nothing
 // here identifies a client, room or invoice. Reset by every sweep.
-const stats = { relayBytes: 0, rejected429: 0, stalls: 0 };
+const stats = { relayBytes: 0, rejected429: 0, stalls: 0, proxyRejected: 0 };
+// The same counters since start, for /metrics (the interval ones are added in
+// when the sweep resets them).
+const totals = { relayBytes: 0, rejected429: 0, stalls: 0, proxyRejected: 0 };
+const startedAt = Date.now();
 
-function allowConnection({ key, isOnion }) {
-  if (totalConns >= MAX_TOTAL_CONNS) return false;
+// The limits a client is checked against: its own bucket, and for onion
+// clients the shared onion totals as well. An onion client without a circuit
+// (no PROXY line) is the shared bucket itself.
+function connLimits({ key, isOnion }) {
+  if (!isOnion) return [[key, MAX_CONNS_PER_IP, MAX_CONNS_PER_WINDOW]];
+  const shared = ['onion', MAX_ONION_CONNS, MAX_ONION_CONNS_PER_WINDOW];
+  return key === 'onion' ? [shared] : [shared, [key, MAX_CONNS_PER_IP, MAX_CONNS_PER_WINDOW]];
+}
 
-  const maxActive = isOnion ? MAX_ONION_CONNS : MAX_CONNS_PER_IP;
-  const maxWindow = isOnion ? MAX_ONION_CONNS_PER_WINDOW : MAX_CONNS_PER_WINDOW;
-
-  const now = Date.now();
+function connState(key, now, keep) {
   let state = ipState.get(key);
   if (!state) {
     if (ipState.size >= MAX_TRACKED_CLIENTS) {
       // Map order is insertion order: drop the oldest bucket with no open socket.
       for (const [k, st] of ipState) {
-        if (st.active === 0) {
+        if (st.active === 0 && !keep.has(k)) {
           ipState.delete(k);
           break;
         }
@@ -652,50 +715,89 @@ function allowConnection({ key, isOnion }) {
     state = { active: 0, timestamps: [] };
     ipState.set(key, state);
   }
-
   state.timestamps = state.timestamps.filter((t) => now - t < CONN_WINDOW_MS);
-  if (state.active >= maxActive || state.timestamps.length >= maxWindow) {
+  return state;
+}
+
+function allowConnection(client) {
+  if (totalConns >= MAX_TOTAL_CONNS) return false;
+  const now = Date.now();
+  const limits = connLimits(client);
+  const keep = new Set(limits.map(([k]) => k));
+  const states = limits.map(([k]) => connState(k, now, keep));
+  if (limits.some(([, maxActive, maxWindow], i) => states[i].active >= maxActive || states[i].timestamps.length >= maxWindow)) {
     return false;
   }
-
-  state.active += 1;
-  state.timestamps.push(now);
+  for (const state of states) {
+    state.active += 1;
+    state.timestamps.push(now);
+  }
   totalConns += 1;
   return true;
 }
 
-function releaseConnection(clientKey) {
+function releaseConnection(client) {
   totalConns = Math.max(0, totalConns - 1);
-  const state = ipState.get(clientKey);
-  if (!state) return;
-  state.active = Math.max(0, state.active - 1);
+  for (const [key] of connLimits(client)) {
+    const state = ipState.get(key);
+    if (state) state.active = Math.max(0, state.active - 1);
+  }
 }
 
-function allowClaim({ key, isOnion }) {
-  const maxClaims = isOnion ? MAX_ONION_CLAIMS_PER_WINDOW : MAX_CLAIMS_PER_WINDOW;
+// One fixed window per client bucket. The map is capped: the oldest bucket is
+// evicted first (insertion order), so a flood of new clients cannot grow it.
+function allowInWindow(hits, key, max, windowMs, maxClients) {
   const now = Date.now();
-  const entry = claimHits.get(key);
+  const entry = hits.get(key);
   if (!entry || entry.resetAt <= now) {
-    claimHits.delete(key);
-    while (claimHits.size >= MAX_CLAIM_CLIENTS) {
-      claimHits.delete(claimHits.keys().next().value);
-    }
-    claimHits.set(key, { count: 1, resetAt: now + CLAIM_WINDOW_MS });
+    hits.delete(key);
+    while (hits.size >= maxClients) hits.delete(hits.keys().next().value);
+    hits.set(key, { count: 1, resetAt: now + windowMs });
     return true;
   }
-  if (entry.count >= maxClaims) return false;
+  if (entry.count >= max) return false;
   entry.count += 1;
   return true;
+}
+
+// A clearnet client gets the per-client limit. An onion circuit gets the
+// same, and also draws on the onion clients' shared limit; an onion client
+// with no known circuit is that shared bucket.
+function allowClient(hits, { key, isOnion }, max, onionMax, windowMs, maxClients) {
+  if (!isOnion) return allowInWindow(hits, key, max, windowMs, maxClients);
+  if (key !== 'onion' && !allowInWindow(hits, key, max, windowMs, maxClients)) return false;
+  return allowInWindow(hits, 'onion', onionMax, windowMs, maxClients);
+}
+
+function allowClaim(client) {
+  return allowClient(claimHits, client, MAX_CLAIMS_PER_WINDOW, MAX_ONION_CLAIMS_PER_WINDOW, CLAIM_WINDOW_MS, MAX_CLAIM_CLIENTS);
+}
+
+function allowWebhook(client) {
+  return allowClient(webhookHits, client, MAX_WEBHOOKS_PER_WINDOW, MAX_ONION_WEBHOOKS_PER_WINDOW, WEBHOOK_WINDOW_MS, MAX_WEBHOOK_CLIENTS);
 }
 
 // ---------------------------------------------------------------------------
 // Pro tokens, TURN credentials, NOWPayments
 // ---------------------------------------------------------------------------
 
+// Pro tokens: "v2.<key ID>.<expiry>.<signature>".
+//   key ID    = first 8 hex of HMAC-SHA256(secret, "darkp2p/pro-token/key-id"),
+//               naming the secret that signed it without revealing it;
+//   expiry    = Unix seconds;
+//   signature = hex HMAC-SHA256(secret, "v2.<key ID>.<expiry>").
+// The key ID lets PRO_TOKEN_SECRET be rotated while tokens signed with the
+// previous secret (PRO_TOKEN_SECRET_PREVIOUS) run out. The first format,
+// "<expiry>.<signature>", is no longer accepted: none were ever sold.
+const PRO_TOKEN_RE = /^v2\.([a-f0-9]{8})\.(\d{1,12})\.([a-f0-9]{64})$/;
+const proTokenKeyId = (secret) => crypto.createHmac('sha256', secret).update('darkp2p/pro-token/key-id').digest('hex').slice(0, 8);
+const PRO_TOKEN_KEYS = new Map(
+  [PRO_TOKEN_SECRET, PRO_TOKEN_SECRET_PREVIOUS].filter(Boolean).map((secret) => [proTokenKeyId(secret), secret])
+);
+
 function mintProTokenAt(expUnix) {
-  const exp = String(expUnix);
-  const sig = crypto.createHmac('sha256', PRO_TOKEN_SECRET).update(exp).digest('hex');
-  return `${exp}.${sig}`;
+  const body = `v2.${proTokenKeyId(PRO_TOKEN_SECRET)}.${expUnix}`;
+  return `${body}.${crypto.createHmac('sha256', PRO_TOKEN_SECRET).update(body).digest('hex')}`;
 }
 
 function mintProToken(days) {
@@ -704,14 +806,13 @@ function mintProToken(days) {
 
 function verifyProToken(token) {
   if (!PRO_TOKEN_SECRET || typeof token !== 'string' || token.length > 128) return false;
-  const parts = token.trim().split('.');
-  if (parts.length !== 2) return false;
-
-  const [expStr, sigHex] = parts;
-  if (!/^\d{1,12}$/.test(expStr) || !/^[a-f0-9]{64}$/i.test(sigHex)) return false;
+  const m = PRO_TOKEN_RE.exec(token.trim().toLowerCase());
+  if (!m) return false;
+  const [, keyId, expStr, sigHex] = m;
+  const secret = PRO_TOKEN_KEYS.get(keyId);
+  if (!secret) return false;
   if (Number(expStr) <= Math.floor(Date.now() / 1000)) return false;
-
-  const expected = crypto.createHmac('sha256', PRO_TOKEN_SECRET).update(expStr).digest();
+  const expected = crypto.createHmac('sha256', secret).update(`v2.${keyId}.${expStr}`).digest();
   return crypto.timingSafeEqual(Buffer.from(sigHex, 'hex'), expected);
 }
 
@@ -733,6 +834,19 @@ function getIceServers(withTurn) {
       credential,
     },
   ];
+}
+
+// True if no array or object in [value] is nested deeper than [max] levels.
+// Iterative, so it cannot overflow the stack itself.
+function jsonDepthWithin(value, max) {
+  const stack = [[value, 1]];
+  while (stack.length) {
+    const [v, depth] = stack.pop();
+    if (v === null || typeof v !== 'object') continue;
+    if (depth > max) return false;
+    for (const child of Array.isArray(v) ? v : Object.values(v)) stack.push([child, depth + 1]);
+  }
+  return true;
 }
 
 // NOWPayments IPN signature: hex HMAC-SHA512 over the JSON body re-serialized
@@ -1033,6 +1147,12 @@ function tokenForPayment(payment) {
 // confirmed, sending, failed, expired, refunded.
 async function handleNowPaymentsWebhook(req, res) {
   if (!PAYMENTS_ENABLED) return respondJson(req, res, 503, { ok: false });
+  // Before reading the body: a refused client costs no parse and no HMAC.
+  // NOWPayments retries an IPN that did not get a 2xx.
+  if (!allowWebhook(getClientIdentity(req))) {
+    stats.rejected429 += 1;
+    return respondJson(req, res, 429, { ok: false }, { 'Retry-After': '60', Connection: 'close' });
+  }
 
   let rawBody;
   try {
@@ -1048,7 +1168,7 @@ async function handleNowPaymentsWebhook(req, res) {
   } catch {
     return respondJson(req, res, 400, { ok: false });
   }
-  if (!isObject(event)) return respondJson(req, res, 400, { ok: false });
+  if (!isObject(event) || !jsonDepthWithin(event, MAX_WEBHOOK_JSON_DEPTH)) return respondJson(req, res, 400, { ok: false });
   if (!verifyNowPaymentsSig(event, req.headers['x-nowpayments-sig'])) {
     return respondJson(req, res, 401, { ok: false });
   }
@@ -1094,28 +1214,16 @@ async function handleNowPaymentsWebhook(req, res) {
   return respondJson(req, res, 200, { ok: true });
 }
 
-function allowCheckout({ key, isOnion }) {
-  const max = isOnion ? MAX_ONION_CHECKOUTS_PER_WINDOW : MAX_CHECKOUTS_PER_WINDOW;
-  const now = Date.now();
-  const entry = checkoutHits.get(key);
-  if (!entry || entry.resetAt <= now) {
-    checkoutHits.delete(key);
-    while (checkoutHits.size >= MAX_CHECKOUT_CLIENTS) {
-      checkoutHits.delete(checkoutHits.keys().next().value);
-    }
-    checkoutHits.set(key, { count: 1, resetAt: now + CHECKOUT_WINDOW_MS });
-    return true;
-  }
-  if (entry.count >= max) return false;
-  entry.count += 1;
-  return true;
+function allowCheckout(client) {
+  return allowClient(checkoutHits, client, MAX_CHECKOUTS_PER_WINDOW, MAX_ONION_CHECKOUTS_PER_WINDOW, CHECKOUT_WINDOW_MS, MAX_CHECKOUT_CLIENTS);
 }
 
 // POST /api/checkout {tier} -> {invoiceUrl, invoiceId, orderId}. Creates a NOWPayments invoice
 // whose order_id carries the tier, so the IPN alone decides the token days.
 async function handleCheckout(req, res) {
   if (!PAYMENTS_ENABLED) return respondJson(req, res, 404, { error: 'checkout disabled' });
-  if (!allowCheckout(getClientIdentity(req))) {
+  const client = getClientIdentity(req);
+  if (!allowCheckout(client)) {
     stats.rejected429 += 1;
     return respondJson(req, res, 429, { error: 'rate limited' }, { 'Retry-After': '60' });
   }
@@ -1151,6 +1259,10 @@ async function handleCheckout(req, res) {
   // The random part is the buyer's claim secret: /api/claim returns the
   // token only to a request that presents this order ID.
   const orderId = `${tierName}:${crypto.randomBytes(16).toString('hex')}`;
+  // The buyer returns to the origin they paid from: the pending claim is in
+  // that origin's localStorage. The IPN always goes to the clearnet domain,
+  // which NOWPayments can reach.
+  const returnUrl = client.isOnion && ONION_HOST ? `http://${ONION_HOST}/` : `https://${DOMAIN}/`;
   let invoice;
   try {
     const npRes = await nowPaymentsFetch('/v1/invoice', {
@@ -1162,8 +1274,8 @@ async function handleCheckout(req, res) {
         order_id: orderId,
         order_description: tierName === 'pro-1d' ? 'DARKP2P Pro 24h' : `DARKP2P Pro ${tier.days}d`,
         ipn_callback_url: `https://${DOMAIN}/webhook/nowpayments`,
-        success_url: `https://${DOMAIN}/`,
-        cancel_url: `https://${DOMAIN}/`,
+        success_url: returnUrl,
+        cancel_url: returnUrl,
       }),
     });
     if (!npRes.ok) {
@@ -1277,6 +1389,56 @@ async function handleClaim(req, res, url) {
 // HTTP server
 // ---------------------------------------------------------------------------
 
+// Coarse on purpose: this is public, and exact counts on a quiet server would
+// show when one person connects. Exact numbers are on the internal /metrics.
+function level(used, max) {
+  if (used >= max) return 'full';
+  return used >= max * 0.8 ? 'high' : 'low';
+}
+
+// First line "ok" (the container healthcheck greps for it), then how full the
+// connection and relay slots are. During a drain the listeners are closed, so
+// nothing answers at all.
+function respondHealth(req, res) {
+  const body = [
+    'ok',
+    `connections: ${level(totalConns, MAX_TOTAL_CONNS)}`,
+    `relay: ${level(countRelayRooms(), MAX_RELAY_ROOMS)}`,
+  ].join('\n');
+  return respond(req, res, 200, TYPE_TEXT, `${body}\n`, { 'Cache-Control': 'no-store' });
+}
+
+// Prometheus text format: aggregates only, nothing about any client or room.
+function metricsText() {
+  const lines = [];
+  const metric = (name, type, help, value) => {
+    lines.push(`# HELP darkp2p_${name} ${help}`, `# TYPE darkp2p_${name} ${type}`, `darkp2p_${name} ${value}`);
+  };
+  metric('up_seconds', 'gauge', 'Seconds since the process started.', Math.floor((Date.now() - startedAt) / 1000));
+  metric('connections', 'gauge', 'Open WebSocket connections.', totalConns);
+  metric('connections_max', 'gauge', 'MAX_TOTAL_CONNS.', MAX_TOTAL_CONNS);
+  metric('rooms', 'gauge', 'Rooms with at least one peer.', rooms.size);
+  metric('relay_rooms', 'gauge', 'Rooms with the WebSocket relay active.', countRelayRooms());
+  metric('relay_rooms_max', 'gauge', 'MAX_RELAY_ROOMS.', MAX_RELAY_ROOMS);
+  metric('relay_bytes_total', 'counter', 'Bytes relayed.', totals.relayBytes + stats.relayBytes);
+  metric('rejected_429_total', 'counter', 'Requests and upgrades refused by a rate limit.', totals.rejected429 + stats.rejected429);
+  metric('relay_stalls_total', 'counter', 'Receivers closed for not reading.', totals.stalls + stats.stalls);
+  metric('onion_proxy_rejected_total', 'counter', 'Onion connections without a valid PROXY line.', totals.proxyRejected + stats.proxyRejected);
+  metric('tracked_clients', 'gauge', 'Client buckets in the connection limiter.', ipState.size);
+  metric('relay_usage_clients', 'gauge', 'Client buckets with relay bytes in the window.', relayUsage.size);
+  metric('pending_invoices', 'gauge', 'Invoices and payments remembered for claims.', invoices.size);
+  return `${lines.join('\n')}\n`;
+}
+
+const metricsServer = METRICS_PORT > 0
+  ? http.createServer((req, res) => {
+    if ((req.method === 'GET' || req.method === 'HEAD') && req.url === '/metrics') {
+      return respond(req, res, 200, 'text/plain; version=0.0.4; charset=utf-8', metricsText(), { 'Cache-Control': 'no-store' });
+    }
+    return respond(req, res, 404, TYPE_TEXT, 'Not Found');
+  })
+  : null;
+
 async function handleRequest(req, res) {
   let url;
   try {
@@ -1303,9 +1465,7 @@ async function handleRequest(req, res) {
   }
   const asset = isRead ? assets.get(pathname) : undefined;
   if (asset) return respond(req, res, 200, asset.type, asset.body, ASSET_HEADERS);
-  if (isRead && pathname === '/health') {
-    return respond(req, res, 200, TYPE_TEXT, 'ok', { 'Cache-Control': 'no-store' });
-  }
+  if (isRead && pathname === '/health') return respondHealth(req, res);
   if (isRead && pathname === '/robots.txt') return respond(req, res, 200, TYPE_TEXT, robotsTxt);
   if (isRead && pathname === '/sitemap.xml') return respond(req, res, 200, TYPE_XML, sitemapXml);
   if (isRead && pathname === '/api/claim') return await handleClaim(req, res, url);
@@ -1334,6 +1494,62 @@ function createListener() {
 const server = createListener();
 const onionServer = ONION_PORT > 0 ? createListener() : null;
 const listeners = onionServer ? [server, onionServer] : [server];
+
+// Reads the PROXY protocol v1 line tor puts before each onion connection:
+// "PROXY TCP6 <circuit address> <dst> <sport> <dport>\r\n". Only the source
+// address matters: it encodes the circuit. Calls back with (circuit, rest), or
+// with null when the line is missing or malformed (the caller drops the
+// connection: with the option on, every connection must carry it).
+function readProxyHeader(socket, done) {
+  let buf = Buffer.alloc(0);
+  let finished = false;
+  const finish = (circuit, rest) => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    socket.removeListener('data', onData);
+    socket.removeListener('end', onFail);
+    done(circuit, rest);
+  };
+  const onFail = () => finish(null, null);
+  const timer = setTimeout(onFail, PROXY_HEADER_TIMEOUT_MS);
+  function onData(chunk) {
+    buf = Buffer.concat([buf, chunk]);
+    const end = buf.indexOf('\r\n');
+    if (end === -1) {
+      if (buf.length >= PROXY_HEADER_MAX) onFail();
+      return;
+    }
+    if (end + 2 > PROXY_HEADER_MAX) return onFail();
+    const parts = buf.subarray(0, end).toString('latin1').split(' ');
+    const rest = buf.subarray(end + 2);
+    if (parts[0] !== 'PROXY') return onFail();
+    // UNKNOWN: a valid line with no addresses. The client is then the shared onion bucket.
+    if (parts[1] === 'UNKNOWN') return finish('', rest);
+    if (parts.length !== 6 || !['TCP4', 'TCP6'].includes(parts[1]) || net.isIP(parts[2]) === 0) return onFail();
+    finish(parts[2].toLowerCase(), rest);
+  }
+  socket.on('data', onData);
+  socket.once('end', onFail);
+}
+
+// With ONION_PROXY_PROTOCOL the onion port is a plain TCP listener that
+// strips the PROXY line and hands the socket to the onion HTTP server.
+const onionTcp = onionServer && ONION_PROXY_PROTOCOL
+  ? net.createServer((socket) => {
+    socket.on('error', () => {});
+    readProxyHeader(socket, (circuit, rest) => {
+      if (circuit === null) {
+        stats.proxyRejected += 1;
+        socket.destroy();
+        return;
+      }
+      socket.onionCircuit = circuit || null;
+      if (rest.length) socket.unshift(rest);
+      onionServer.emit('connection', socket);
+    });
+  })
+  : null;
 
 // ---------------------------------------------------------------------------
 // WebSocket signaling and relay
@@ -1391,9 +1607,12 @@ function onUpgrade(req, socket, head) {
 
   // Tied to the TCP socket, so the slot is returned exactly once however the
   // connection ends (failed handshake, clean close, terminate, reset).
-  socket.once('close', () => releaseConnection(client.key));
+  socket.once('close', () => releaseConnection(client));
 
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws.client = client;
+    wss.emit('connection', ws, req);
+  });
 }
 
 for (const srv of listeners) srv.on('upgrade', onUpgrade);
@@ -1484,7 +1703,9 @@ function handleRelayFrame(ws, data) {
 
   const rate = room.isPro ? RELAY_RATE_PRO : RELAY_RATE_FREE;
   const cap = room.isPro ? RELAY_CAP_PRO : RELAY_CAP_FREE;
-  if (room.relayBytes + data.length > cap) {
+  const now = Date.now();
+  const metered = !room.isPro && meteredClient(ws);
+  if (room.relayBytes + data.length > cap || (metered && relayUsed(ws.client.key, now) + data.length > RELAY_CLIENT_FREE)) {
     // Over the room's cap: drop the frame and tell both peers once per
     // pairing. The socket stays open (closing it only makes the client
     // reconnect and try again), but dropped frames are still paced at the
@@ -1499,8 +1720,9 @@ function handleRelayFrame(ws, data) {
     return;
   }
   room.relayBytes += data.length;
-  room.relayLastAt = Date.now();
+  room.relayLastAt = now;
   stats.relayBytes += data.length;
+  if (metered) chargeRelayUsage(ws, data.length, now);
 
   peer.send(data, { binary: true }, (err) => {
     if (err) return;
@@ -1612,7 +1834,7 @@ function handleJoin(ws, msg) {
       turnEnabled,
       relayEnabled: turnEnabled, // deprecated alias of turnEnabled for older clients
       wsRelayCap,
-      wsRelayRemaining: Math.max(0, wsRelayCap - room.relayBytes),
+      wsRelayRemaining: relayRemaining(room),
     });
   }
 }
@@ -1669,15 +1891,15 @@ function handleControlMessage(ws, data) {
   }
 
   if (clean.type === 'ws-fallback' && !room.relayActive) {
-    const cap = room.isPro ? RELAY_CAP_PRO : RELAY_CAP_FREE;
-    if (cap - room.relayBytes < RELAY_MIN_REMAINING) {
+    if (relayRemaining(room) < RELAY_MIN_REMAINING) {
       // Budget spent: no relay and no slot. The peer still learns that this
       // side wanted the relay, and both are told why there is none.
       sendJson(otherPeer(room, ws), clean);
       notifyRelayLimit(room);
       return;
     }
-    if (countRelayRooms() >= MAX_RELAY_ROOMS) {
+    // The same answer as a full server: clients retry it later.
+    if (countRelayRooms() >= MAX_RELAY_ROOMS || relayRoomsOfClients(room) >= MAX_RELAY_ROOMS_PER_CLIENT) {
       sendJson(ws, { type: 'error', reason: 'relay-busy' });
       return;
     }
@@ -1690,6 +1912,63 @@ function handleControlMessage(ws, data) {
 function countRelayRooms() {
   let n = 0;
   for (const room of rooms.values()) if (room.relayActive) n += 1;
+  return n;
+}
+
+// Bytes each client bucket sent through free relay rooms, in hourly slots of a
+// rolling window. Capped at MAX_TRACKED_CLIENTS buckets, oldest first.
+const relayUsage = new Map(); // clientKey -> { slots: Float64Array, lastHour }
+
+const meteredClient = (ws) => RELAY_CLIENT_FREE > 0 && ws.client && !ws.client.isOnion;
+
+function usageOf(key, now, create) {
+  let u = relayUsage.get(key);
+  if (!u) {
+    if (!create) return null;
+    while (relayUsage.size >= MAX_TRACKED_CLIENTS) relayUsage.delete(relayUsage.keys().next().value);
+    u = { slots: new Float64Array(RELAY_CLIENT_WINDOW_H), lastHour: Math.floor(now / HOUR_MS) };
+    relayUsage.set(key, u);
+  }
+  // Clear the slots of the hours that passed since the last update.
+  const hour = Math.floor(now / HOUR_MS);
+  for (let h = u.lastHour + 1; h <= hour && h <= u.lastHour + RELAY_CLIENT_WINDOW_H; h++) u.slots[h % RELAY_CLIENT_WINDOW_H] = 0;
+  u.lastHour = Math.max(u.lastHour, hour);
+  return u;
+}
+
+function relayUsed(key, now) {
+  const u = usageOf(key, now, false);
+  if (!u) return 0;
+  let sum = 0;
+  for (const v of u.slots) sum += v;
+  return sum;
+}
+
+function chargeRelayUsage(ws, bytes, now) {
+  const u = usageOf(ws.client.key, now, true);
+  u.slots[Math.floor(now / HOUR_MS) % RELAY_CLIENT_WINDOW_H] += bytes;
+}
+
+// What the room may still relay: its own cap, and in a free room also what
+// each metered peer's bucket has left in the window.
+function relayRemaining(room, now = Date.now()) {
+  let left = (room.isPro ? RELAY_CAP_PRO : RELAY_CAP_FREE) - room.relayBytes;
+  if (!room.isPro) {
+    for (const peer of room.peers) {
+      if (meteredClient(peer)) left = Math.min(left, RELAY_CLIENT_FREE - relayUsed(peer.client.key, now));
+    }
+  }
+  return Math.max(0, left);
+}
+
+// Active relay rooms with a peer in the same (metered) bucket as any peer of [room].
+function relayRoomsOfClients(room) {
+  const keys = new Set([...room.peers].filter(meteredClient).map((p) => p.client.key));
+  if (keys.size === 0) return 0;
+  let n = 0;
+  for (const other of rooms.values()) {
+    if (other !== room && other.relayActive && [...other.peers].some((p) => meteredClient(p) && keys.has(p.client.key))) n += 1;
+  }
   return n;
 }
 
@@ -1842,6 +2121,12 @@ const sweep = setInterval(() => {
   for (const [key, entry] of checkoutHits) {
     if (entry.resetAt <= now) checkoutHits.delete(key);
   }
+  for (const [key, entry] of webhookHits) {
+    if (entry.resetAt <= now) webhookHits.delete(key);
+  }
+  for (const [key] of relayUsage) {
+    if (relayUsed(key, now) === 0) relayUsage.delete(key);
+  }
   for (const [key, expiresAt] of claimMisses) {
     if (expiresAt <= now) claimMisses.delete(key);
   }
@@ -1859,9 +2144,10 @@ const sweep = setInterval(() => {
     `stats conns=${totalConns} rooms=${rooms.size} relayRooms=${countRelayRooms()} ` +
       `relayMB=${(stats.relayBytes / MB).toFixed(1)} rejected429=${stats.rejected429} stalls=${stats.stalls}`
   );
-  stats.relayBytes = 0;
-  stats.rejected429 = 0;
-  stats.stalls = 0;
+  for (const k of Object.keys(stats)) {
+    totals[k] += stats[k];
+    stats[k] = 0;
+  }
 }, SWEEP_MS);
 
 // ---------------------------------------------------------------------------
@@ -1873,32 +2159,51 @@ let shuttingDown = false;
 function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
-  logInfo(`${signal} received, shutting down`);
+  logInfo(`${signal} received, draining`);
 
   clearInterval(heartbeat);
   clearInterval(sweep);
 
-  // Stop accepting, then close every WebSocket: ws v8 does not do this for us
-  // and server.close() waits for all sockets, upgraded ones included.
-  let open = listeners.length;
-  for (const srv of listeners) {
-    srv.close(() => {
-      open -= 1;
-      if (open === 0) process.exit(0);
-    });
+  // Stop accepting: new connections are refused while the open ones drain.
+  // ws v8 does not close WebSockets for us, and server.close() waits for
+  // every socket, upgraded ones included.
+  const servers = [...listeners, ...(onionTcp ? [onionTcp] : []), ...(metricsServer ? [metricsServer] : [])];
+  let open = servers.length;
+  const closed = () => {
+    open -= 1;
+    if (open === 0) process.exit(0);
+  };
+  for (const srv of servers) {
+    if (srv.listening) srv.close(closed);
+    else closed();
   }
+  for (const srv of listeners) srv.closeIdleConnections();
+
+  // Each room is closed at its own random moment within DRAIN_MS, both peers
+  // together, with 1012 (service restart): clients reconnect spread out
+  // instead of all at once. A socket not in a room goes at once.
+  const byRoom = new Map();
   for (const ws of wss.clients) {
-    if (ws.isPaused) ws.resume();
-    ws.close(1001, 'Server shutting down');
+    const group = ws.room || ws;
+    if (!byRoom.has(group)) byRoom.set(group, []);
+    byRoom.get(group).push(ws);
+  }
+  for (const [group, sockets] of byRoom) {
+    const delay = group.peers && DRAIN_MS > 0 ? Math.floor(Math.random() * DRAIN_MS) : 0;
+    setTimeout(() => {
+      for (const ws of sockets) {
+        if (ws.isPaused) ws.resume();
+        ws.close(1012, 'Server restarting');
+      }
+    }, delay).unref();
   }
   wss.close();
-  for (const srv of listeners) srv.closeIdleConnections();
 
   setTimeout(() => {
     for (const ws of wss.clients) ws.terminate();
     for (const srv of listeners) srv.closeAllConnections();
-  }, SHUTDOWN_GRACE_MS / 2).unref();
-  setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS).unref();
+  }, DRAIN_MS + SHUTDOWN_HARD_MS / 2).unref();
+  setTimeout(() => process.exit(0), DRAIN_MS + SHUTDOWN_HARD_MS).unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -1923,6 +2228,12 @@ if (onionServer) {
     process.exit(1);
   });
 }
+if (onionTcp) {
+  onionTcp.on('error', (err) => {
+    logError('Onion listener error', err);
+    process.exit(1);
+  });
+}
 
 let pendingListeners = listeners.length;
 function onListening() {
@@ -1933,8 +2244,18 @@ function onListening() {
       `${onionServer ? ` and onion :${ONION_PORT}` : ''} ` +
       `(turn=${TURN_ENABLED ? 'on' : 'off'}, pro=${PRO_TOKEN_SECRET ? 'on' : 'off'}, ` +
       `onion=${ONION_HOST ? 'on' : 'off'}, payments=${PAYMENTS_ENABLED ? 'on' : 'off'}, ` +
-      `relay cap=${RELAY_CAP_FREE / MB}/${RELAY_CAP_PRO / MB} MB)`
+      `relay cap=${RELAY_CAP_FREE / MB}/${RELAY_CAP_PRO / MB} MB` +
+      `${onionTcp ? ', onion circuits=on' : ''}${metricsServer ? `, metrics=127.0.0.1:${METRICS_PORT}` : ''})`
   );
 }
 server.listen(PORT, onListening);
-if (onionServer) onionServer.listen(ONION_PORT, onListening);
+if (onionTcp) onionTcp.listen(ONION_PORT, onListening);
+else if (onionServer) onionServer.listen(ONION_PORT, onListening);
+if (metricsServer) {
+  pendingListeners += 1;
+  metricsServer.on('error', (err) => {
+    logError('Metrics server error', err);
+    process.exit(1);
+  });
+  metricsServer.listen(METRICS_PORT, '127.0.0.1', onListening);
+}

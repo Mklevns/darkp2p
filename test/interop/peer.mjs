@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  freePort, TEST_PRO_TOKEN_SECRET, TEST_NOWPAYMENTS_API_KEY, TEST_NOWPAYMENTS_IPN_SECRET, TEST_NOWPAYMENTS_API_URL,
+  freePort, TEST_PRO_TOKEN_SECRET, mintTestToken, TEST_NOWPAYMENTS_API_KEY, TEST_NOWPAYMENTS_IPN_SECRET, TEST_NOWPAYMENTS_API_URL,
 } from '../helpers/server.mjs';
 import { loadPage } from '../helpers/page.mjs';
 
@@ -37,6 +37,7 @@ async function startServer(env, port) {
     NOWPAYMENTS_API_KEY: TEST_NOWPAYMENTS_API_KEY,
     NOWPAYMENTS_IPN_SECRET: TEST_NOWPAYMENTS_IPN_SECRET,
     NOWPAYMENTS_API_URL: TEST_NOWPAYMENTS_API_URL,
+    DRAIN_MS: '0',
     ...env,
     PORT: String(port),
   };
@@ -140,9 +141,8 @@ const commands = {
     return { log: server.log };
   },
   async token({ days = 1 }) {
-    // As server.js mints it: "<expiry>.<hex HMAC-SHA256(secret, expiry)>".
-    const exp = String(Math.floor(Date.now() / 1000) + days * 86400);
-    return { token: `${exp}.${createHmac('sha256', TEST_PRO_TOKEN_SECRET).update(exp).digest('hex')}` };
+    // As server.js mints it.
+    return { token: mintTestToken(Math.floor(Date.now() / 1000) + days * 86400) };
   },
   // browser: "node" (the page's script on a fake DOM) or "chromium" (a real headless browser).
   async page({ id, hash, forceWsRelay = true, browser = 'node' }) {

@@ -46,14 +46,14 @@ class VaultTest {
         val claim = StoredClaim(home, PendingClaim(order, 1_700_000_000_000, invoiceId = "5000000001", paymentId = "4000000001"))
         Vault(file, cipher).apply {
             assertNull(token(home))
-            setToken(home, " 1999999999.${"a".repeat(64)} ")
+            setToken(home, " v2.0a1b2c3d.1999999999.${"a".repeat(64)} ")
             setPendingClaim(claim)
             addUnfinishedReceive("content://docs/1")
             addUnfinishedReceive("content://docs/2")
             removeUnfinishedReceive("content://docs/1")
         }
         Vault(file, cipher).apply {
-            assertEquals("1999999999.${"a".repeat(64)}", token(home))
+            assertEquals("v2.0a1b2c3d.1999999999.${"a".repeat(64)}", token(home))
             assertEquals(claim, pendingClaim())
             assertEquals(setOf("content://docs/2"), unfinishedReceives())
             assertFalse(wasUnreadable)
@@ -82,7 +82,7 @@ class VaultTest {
     @Test
     fun `nothing readable is on disk`() = runBlocking<Unit> {
         val vault = Vault(file, MemoryVaultCipher())
-        vault.setToken(home, "1999999999.${"b".repeat(64)}")
+        vault.setToken(home, "v2.0a1b2c3d.1999999999.${"b".repeat(64)}")
         vault.setPendingClaim(StoredClaim(home, PendingClaim(order, 5, paymentId = "4000000009")))
         vault.addUnfinishedReceive("content://docs/secret-name.pdf")
         val raw = String(file.readBytes(), Charsets.ISO_8859_1)

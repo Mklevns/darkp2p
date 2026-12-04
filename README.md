@@ -23,7 +23,7 @@ Live instance: [darkp2p.com](https://darkp2p.com)
 * **Low-RAM Disk Streaming:** Incoming chunks stream directly to disk: to a file the receiver picks (`showSaveFilePicker`) where supported, otherwise to the browser's Origin Private File System (OPFS), and only as a last resort to an in-memory `Blob` (capped at 512 MB). Multi-gigabyte transfers do not crash browser tabs.
 * **Back-Pressure & Chunking:** Files are sliced into `16,000`-byte chunks (leaving headroom for the 49-byte encryption envelope under the 16 KB cross-browser SCTP limit). Flow control uses `bufferedAmount` (capped at 1 MB) plus an end-to-end credit window: at most 256 unacknowledged chunks in flight.
 * **Privacy-Preserving Rate Limiting:** Connection and message limits use a per-boot random salt to HMAC-hash client IPs in RAM—raw IP addresses are never stored or logged.
-* **Isolated Onion Listener:** Tor hidden-service traffic reaches the server on a dedicated port (`ONION_PORT`, `3001` in Docker Compose). Onion clients are identified by that listener alone, never by the `Host` or `X-Forwarded-For` headers, so they cannot pose as clearnet clients to dodge rate limits.
+* **Isolated Onion Listener:** Tor hidden-service traffic reaches the server on a dedicated port (`ONION_PORT`, `3001` in Docker Compose). Onion clients are identified by that listener alone, never by the `Host` or `X-Forwarded-For` headers, so they cannot pose as clearnet clients to dodge rate limits. With `ONION_PROXY_PROTOCOL` (on in compose), tor names each connection's circuit, and each circuit gets its own limits under the shared onion totals, so one Tor client cannot lock the others out.
 
 ---
 
@@ -236,13 +236,14 @@ The relay port range (`49160-49200`) is defined in both `scripts/gen-turnserver-
 
 ## Configuration (environment variables)
 
-All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`env_file`). `docker-compose.yml` itself sets only `PORT=3000` and `ONION_PORT=3001`, and uses `DOMAIN` for Caddy (required: compose stops with `set DOMAIN in .env` when it is missing). An integer outside its range logs a warning and falls back to the default. Every other invalid value listed as fatal stops the server at boot.
+All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`env_file`). `docker-compose.yml` itself sets only `PORT=3000`, `ONION_PORT=3001` and `ONION_PROXY_PROTOCOL=1`, and uses `DOMAIN` for Caddy (required: compose stops with `set DOMAIN in .env` when it is missing). An integer outside its range logs a warning and falls back to the default. Every other invalid value listed as fatal stops the server at boot.
 
 | Variable | Default | Description |
 |---|---|---|
 | `DOMAIN` | `darkp2p.com` | Public hostname. It is used by Caddy, the default `ALLOWED_ORIGINS`, and the canonical/OG URLs in the page. Fatal if it is not a hostname. The default applies to `server.js` run by hand; `docker compose` refuses to run with `DOMAIN` unset or empty. |
 | `PORT` | `3000` | Main HTTP/WS listener (1–65535). Set by compose. |
 | `ONION_PORT` | `0` (off) | Onion-only listener; compose sets `3001`. Anything arriving here is treated as onion traffic, whatever its headers say. Must differ from `PORT`. |
+| `ONION_PROXY_PROTOCOL` | `0` (off) | `1`: every connection to `ONION_PORT` must start with a PROXY protocol v1 line, which tor sends with `HiddenServiceExportCircuitID haproxy` (set in `tor/torrc`). Each onion circuit is then limited like a clearnet address (`MAX_CONNS_PER_IP` and the claim, checkout and webhook limits), and all onion clients together still share the onion totals. A connection without a valid line is dropped. Compose sets it; the torrc line and this variable must change together. Fatal without `ONION_PORT`. |
 | `ONION_HOST` | empty | The service's v3 `.onion` hostname. It enables `Onion-Location` and the onion origin. Fatal if it is not a v3 onion, or if it is set without `ONION_PORT`. |
 | `ALLOWED_ORIGINS` | `https://${DOMAIN}` | Comma-separated http(s) origins allowed to open the WebSocket. `http://${ONION_HOST}` is added whenever `ONION_HOST` is set. |
 | `TRUST_PROXY` | `auto` | Trust `X-Forwarded-For`: `auto` only from a loopback/private peer (the bundled Caddy), `1`/`true` always, `0`/`false` never. Never applied on the onion listener. |
@@ -254,6 +255,7 @@ All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`
 | `TURN_TTL` | `3600` | Lifetime of TURN credentials in seconds (60–86400). |
 | `STUN_URLS` | empty | Comma-separated `stun:`/`stuns:` URLs that override the STUN server. Without it and without `TURN_HOST`, the page falls back to `stun.l.google.com` (with a warning). |
 | `PRO_TOKEN_SECRET` | empty | HMAC key for Pro tokens. Without it, Pro is disabled. Required if `NOWPAYMENTS_API_KEY` is set. |
+| `PRO_TOKEN_SECRET_PREVIOUS` | empty | The secret before the last rotation. Tokens it signed stay valid until they expire; new tokens always use `PRO_TOKEN_SECRET`. Remove it once the longest tier (30 days) has passed. |
 | `PRO_TOKEN_DAYS` | `30` | Lifetime of the `pro-30d` tier, in days (1–3650). `pro-1d` is always 1 day. |
 | `CLAIM_TTL_HOURS` | `48` | How long a paid token can be claimed (1–168), counted from when the payment settled. See **Pro payments and claims**. |
 | `NOWPAYMENTS_API_KEY` | empty | Enables checkout (`POST /api/checkout`), the IPN webhook (`POST /webhook/nowpayments`) and payment lookups. Without it the checkout buttons are hidden. |
@@ -267,21 +269,28 @@ All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`
 | `TIP_BTC_ADDRESS` | empty | Bitcoin address for the tip button: mainnet lowercase `bc1q…`/`bc1p…` (Taproot), or legacy `1…`/`3…`. The button is hidden when unset. |
 | `MAX_TOTAL_CONNS` | `1000` | Global WebSocket cap (2–100000). |
 | `MAX_CONNS_PER_IP` | `6` | Concurrent WebSockets per hashed client address (1–10000). |
-| `MAX_ONION_CONNS` | `100` | Concurrent WebSockets on the onion listener, which shares one bucket (2–10000). |
+| `MAX_ONION_CONNS` | `100` | Concurrent WebSockets on the onion listener, all onion clients together (2–10000). |
 | `RELAY_CAP_FREE_MB` | `50` | WebSocket-relay byte budget per free room, both directions (0 disables the relay). |
 | `RELAY_CAP_PRO_MB` | `500` | Relay budget per Pro room. |
 | `MAX_RELAY_ROOMS` | `50` | Rooms that may use the relay at once (1–10000). Others get `relay-busy`, and the page retries every 30 s. |
+| `MAX_RELAY_ROOMS_PER_CLIENT` | `3` | Relay rooms one client address (or IPv6 /64) may hold at once (1–10000). More get `relay-busy`. Onion clients are exempt. |
+| `RELAY_CLIENT_FREE_MB` | 4 × `RELAY_CAP_FREE_MB` | What one client address may send through **free** relay rooms in `RELAY_CLIENT_WINDOW_HOURS`, whatever room IDs it uses, so a fresh room does not buy a fresh free cap. `ready` reports the smaller of the room's and the clients' remaining budget as `wsRelayRemaining`. `0` turns this off. Pro rooms and onion clients are exempt. |
+| `RELAY_CLIENT_WINDOW_HOURS` | `24` | The rolling window for `RELAY_CLIENT_FREE_MB`, in hourly steps (1–168). |
 | `RELAY_IDLE_MS` | `360000` | A relay room that relays no frame for this long gives its slot back (1000–3600000). Both peers get `relay-idle`; either can ask for the relay again, and the page does so on a click. Keep it above 5 minutes, the longest the page waits for a peer to accept or confirm a file. |
 | `RELAY_STALL_MS` | `60000` | A relay receiver that stops reading for this long is closed with `relay-stalled` (1000–600000). |
 | `HEARTBEAT_MS` | `30000` | WebSocket ping interval (1000–300000). |
 | `JOIN_TIMEOUT_MS` | `15000` | A WebSocket that has sent no `join` by then is closed with `1008 join-timeout` (1000–120000). Any `join` counts, including one answered with `full` or `invalid-room`. |
 | `SWEEP_MS` | `300000` | Interval of the cleanup sweep and of the stats line (1000–3600000). |
+| `DRAIN_MS` | `10000` | On `SIGTERM`, new connections are refused and each room is closed at a random moment within this time, with `1012 Server restarting`, so clients reconnect spread out; anything left is cut off 5 s later (0–120000). Compose's `stop_grace_period` (30 s) must cover both. |
+| `METRICS_PORT` | `0` (off) | Serves `GET /metrics` (Prometheus text, aggregate counters only) on `127.0.0.1` at this port, never on a public listener. In compose: `docker compose exec darkp2p wget -qO- http://127.0.0.1:<port>/metrics`. Must differ from `PORT` and `ONION_PORT`. |
 
 Every `SWEEP_MS` the server logs one counters-only line:
 
 ```text
 [darkp2p] stats conns=N rooms=N relayRooms=N relayMB=N.N rejected429=N stalls=N
 ```
+
+`GET /health` answers `ok` on its first line (the container healthcheck greps for it), then `connections:` and `relay:` as `low`, `high` (80 % or more) or `full`. The levels are coarse on purpose: exact counts on a quiet public server would show when one person connects. The exact numbers are on `/metrics` (see `METRICS_PORT`).
 
 `conns`, `rooms` and `relayRooms` are current values. `relayMB` (relayed binary data), `rejected429` (WebSocket upgrades and `/api/claim` requests refused with 429) and `stalls` (`relay-stalled` closes, plus receivers terminated for not reading their signaling queue; see **Signaling limits**) count the last interval only.
 
@@ -307,19 +316,19 @@ The per-pairing counts start again when a new peer joins.
 Payments run on [NOWPayments](https://nowpayments.io). darkp2p creates the invoices itself, so the only dashboard setup is an API key and an IPN secret (`NOWPAYMENTS_API_KEY`, `NOWPAYMENTS_IPN_SECRET`). Nothing about NOWPayments needs to run on this server or share `DOMAIN`.
 
 1. **Checkout.** The buyer picks a tier. The page sends `POST /api/checkout {"tier":"pro-1d"|"pro-30d"}`, which:
-   * is rate-limited per client (10 per minute; all onion clients share 60) and capped at 4 KB, and needs `Content-Type: application/json`, so other sites cannot trigger it;
+   * is rate-limited per client (10 per minute; all onion clients together 60) and capped at 4 KB, and needs `Content-Type: application/json`, so other sites cannot trigger it;
    * also draws on a global budget (`NOWPAYMENTS_MAX_CHECKOUTS_PER_MIN`), so many addresses together cannot spend the NOWPayments API quota;
    * calls NOWPayments `POST /v1/invoice` with:
      * `price_amount` (`PRO_1D_PRICE_USD` / `PRO_30D_PRICE_USD`), `price_currency: "usd"`;
      * `order_id` set to `<tier>:<32 random hex>`. This order ID is also the buyer's claim secret;
      * `ipn_callback_url: https://<DOMAIN>/webhook/nowpayments`;
-     * `success_url` and `cancel_url` set to `https://<DOMAIN>/`;
+     * `success_url` and `cancel_url` set to `https://<DOMAIN>/`, or to `http://<ONION_HOST>/` for a checkout made over the onion listener, so the buyer returns to the origin that holds the pending claim;
    * returns `{invoiceUrl, invoiceId, orderId}`. The page saves a pending claim (`orderId` and `invoiceId`) in `localStorage` and then navigates to the invoice, so the token can still be claimed if the buyer never comes back through the redirect.
 2. **Return.** After paying, NOWPayments sends the buyer back to `https://<DOMAIN>/?NP_id=<payment id>`.
    * The page adds the payment ID to the pending claim and removes it from the address bar, so the claim resumes after a reload or a browser restart. A return in a browser that did not start the checkout has no order ID and cannot claim.
    * It polls `GET /api/claim?paymentId=…&orderId=…` with back-off (3 s up to 30 s) for up to 6 hours, honours `Retry-After`, and gives up after 48 hours. Before the buyer has returned it polls `?invoiceId=…&orderId=…` instead, at most every 5 minutes.
    * **Every claim must present the order ID.** A payment or invoice ID alone, or with the wrong order ID, gets the same `404` as an unknown one.
-3. **IPN.** NOWPayments posts each status change to `/webhook/nowpayments`, signed in `x-nowpayments-sig`. The signature is an HMAC-SHA512 with `NOWPAYMENTS_IPN_SECRET` over the JSON body with its keys sorted recursively, compared in constant time.
+3. **IPN.** NOWPayments posts each status change to `/webhook/nowpayments`, signed in `x-nowpayments-sig`. The webhook is rate-limited per client before the body is read (120 per minute; NOWPayments retries a refused IPN), and JSON nested deeper than 32 levels gets `400`. The signature is an HMAC-SHA512 with `NOWPAYMENTS_IPN_SECRET` over the JSON body with its keys sorted recursively, compared in constant time.
    * Only `payment_status: "finished"` mints a token.
    * `waiting`, `confirming`, `confirmed`, `sending`, `failed` and `expired` get `200 {"ok":true,"ignored":true}`.
    * `partially_paid` (the buyer sent less than the invoice amount) gets the same answer and mints nothing, but is remembered: `/api/claim` then answers `200 {"ready":false,"status":"partially_paid"}` and the page tells the buyer, instead of polling in silence. A later `finished` IPN mints as usual.
@@ -336,6 +345,10 @@ Payments run on [NOWPayments](https://nowpayments.io). darkp2p creates the invoi
 * a redelivered IPN never mints twice.
 
 After the window, `/api/claim` returns `404`. Logs never contain payment, invoice or order IDs, tokens, the API key or lookup URLs.
+
+**Token format.** `v2.<key ID>.<expiry>.<signature>`: the key ID is the first 8 hex digits of `HMAC-SHA256(secret, "darkp2p/pro-token/key-id")` and names the secret without revealing it; the expiry is Unix seconds; the signature is the hex `HMAC-SHA256(secret, "v2.<key ID>.<expiry>")`. Case and surrounding spaces do not matter.
+
+**Rotating the secret.** Move the old value to `PRO_TOKEN_SECRET_PREVIOUS`, set a new `PRO_TOKEN_SECRET`, and restart. Tokens already sold keep working until they expire, new ones are signed with the new secret, and after 30 days the previous secret can be removed. There is no revocation list: a leaked token stays valid until its expiry, unless the secret is rotated and the previous one dropped at once, which ends every token sold so far.
 
 ---
 
@@ -478,6 +491,9 @@ These changes need action on a server deployed before them:
 5. **`ONION_PORT`:** onion traffic must use the dedicated `3001` listener, which compose sets. Outside compose, `ONION_HOST` without `ONION_PORT` refuses to start.
 6. **Capabilities and memory limits:** `tor` and `coturn` now run with `cap_drop: ALL` (coturn keeps `NET_BIND_SERVICE`), `mem_limit: 256m` and `pids_limit: 128`. `docker compose up -d` recreates both. Afterwards run `sudo scripts/check-turn-relay.sh` and open the onion address.
 7. **`DOMAIN` is required by compose:** every `docker compose` command stops with `set DOMAIN in .env` if it is missing or empty.
+8. **Pro token format v2:** tokens now read `v2.<key ID>.<expiry>.<signature>`. Tokens in the first format (`<expiry>.<signature>`) are **no longer accepted**. If you sold or handed out any, mint replacements with the snippet under **4. Minting a Stateless TURN Relay Token** (one per buyer, with the same expiry) before upgrading. darkp2p.com had sold none.
+9. **Onion circuits (`tor/torrc` and `ONION_PROXY_PROTOCOL`):** tor now prefixes each onion connection with a PROXY line, and darkp2p requires it. Recreate both together, or every onion connection fails until they match: `docker compose up -d --force-recreate tor darkp2p`.
+10. **`/health` body:** it now reads `ok` followed by two level lines. A monitor that compares the whole body with `ok` must match the first line instead (the container healthcheck already does).
 
 ### 4. Minting a Stateless TURN Relay Token (Optional)
 
@@ -486,9 +502,10 @@ Free rooms use STUN only. If either peer in a room provides a valid signed token
 ```bash
 docker compose exec darkp2p node -e '
 const crypto = require("crypto");
-const exp = String(Math.floor(Date.now() / 1000) + 30 * 86400);
-const sig = crypto.createHmac("sha256", process.env.PRO_TOKEN_SECRET).update(exp).digest("hex");
-console.log(`${exp}.${sig}`);
+const secret = process.env.PRO_TOKEN_SECRET;
+const keyId = crypto.createHmac("sha256", secret).update("darkp2p/pro-token/key-id").digest("hex").slice(0, 8);
+const body = `v2.${keyId}.${Math.floor(Date.now() / 1000) + 30 * 86400}`;
+console.log(`${body}.${crypto.createHmac("sha256", secret).update(body).digest("hex")}`);
 '
 ```
 

@@ -12,6 +12,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const TEST_PRO_TOKEN_SECRET = 'test-pro-token-secret-0123456789abcdef';
 export const TEST_NOWPAYMENTS_API_KEY = 'test-nowpayments-api-key';
 export const TEST_NOWPAYMENTS_IPN_SECRET = 'test-nowpayments-ipn-secret-0123456789ab';
+// A Pro token as server.js mints it: "v2.<key ID>.<expiry>.<signature>".
+export function mintTestToken(exp, secret = TEST_PRO_TOKEN_SECRET) {
+  const keyId = createHmac('sha256', secret).update('darkp2p/pro-token/key-id').digest('hex').slice(0, 8);
+  const body = `v2.${keyId}.${exp}`;
+  return `${body}.${createHmac('sha256', secret).update(body).digest('hex')}`;
+}
+
 // Refuses connections at once, so no test can reach the real NOWPayments API.
 export const TEST_NOWPAYMENTS_API_URL = 'https://127.0.0.1:1';
 
@@ -38,6 +45,8 @@ export async function startServer(overrides = {}) {
     NOWPAYMENTS_API_KEY: TEST_NOWPAYMENTS_API_KEY,
     NOWPAYMENTS_IPN_SECRET: TEST_NOWPAYMENTS_IPN_SECRET,
     NOWPAYMENTS_API_URL: TEST_NOWPAYMENTS_API_URL,
+    // No spread-out drain on SIGTERM unless a test asks for one: stop() waits 6 s.
+    DRAIN_MS: '0',
     ...overrides,
     PORT: String(port),
   };

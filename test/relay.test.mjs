@@ -3,13 +3,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
-import { startServer, TEST_PRO_TOKEN_SECRET } from './helpers/server.mjs';
+import { startServer, mintTestToken } from './helpers/server.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function proToken() {
-  const exp = String(Math.floor(Date.now() / 1000) + 3600);
-  return `${exp}.${createHmac('sha256', TEST_PRO_TOKEN_SECRET).update(exp).digest('hex')}`;
+  return mintTestToken(Math.floor(Date.now() / 1000) + 3600);
 }
 
 async function client(port) {

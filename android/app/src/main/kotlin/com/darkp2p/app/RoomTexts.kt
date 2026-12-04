@@ -146,15 +146,15 @@ object RoomTexts {
         else -> "%.2f GB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024 * 1024))
     }
 
-    /** When a Pro token expires (Unix seconds), from its `<expiry>.<signature>` form. Not a check of the signature. */
-    fun tokenExpiry(token: String): Long? = token.substringBefore('.').takeIf { it.length in 1..12 && it.all(Char::isDigit) }?.toLongOrNull()
+    /** When a Pro token expires (Unix seconds), read from its `v2.<key ID>.<expiry>.<signature>` form. Not a check of the signature. */
+    fun tokenExpiry(token: String): Long? = TOKEN_SHAPE.matchEntire(token.trim())?.groupValues?.get(1)?.toLongOrNull()
 
-    private val TOKEN_SHAPE = Regex("^\\d{1,12}\\.[a-fA-F0-9]{64}$")
+    private val TOKEN_SHAPE = Regex("^[vV]2\\.[a-fA-F0-9]{8}\\.(\\d{1,12})\\.[a-fA-F0-9]{64}$")
 
     /**
      * True if [token] has the form the server issues and accepts (`verifyProToken` in
-     * server.js): `<expiry>.<64 hex digits>`. Only the server can tell whether the
-     * signature is good; this keeps text that can never be a token out of the vault.
+     * server.js): `v2.<8 hex key ID>.<expiry>.<64 hex digits>`. Only the server can tell
+     * whether the signature is good; this keeps text that can never be a token out of the vault.
      */
     fun isTokenShaped(token: String): Boolean = token.trim().let { it.length <= 128 && TOKEN_SHAPE.matches(it) }
 

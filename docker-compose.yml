@@ -60,6 +60,12 @@ services:
     environment:
       - PORT=3000
       - ONION_PORT=3001
+      # tor/torrc exports each onion circuit as a PROXY protocol line
+      # (HiddenServiceExportCircuitID haproxy); the two must change together.
+      - ONION_PROXY_PROTOCOL=1
+    # On SIGTERM the server spreads closing rooms over DRAIN_MS (10 s) and
+    # cuts off what is left 5 s later; this covers both.
+    stop_grace_period: 30s
     networks:
       - internal
 

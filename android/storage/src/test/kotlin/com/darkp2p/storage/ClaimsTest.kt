@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
 
 class ClaimsTest {
     private val order = "pro-1d:${"ab".repeat(16)}"
-    private val token = "1999999999.${"f".repeat(64)}"
+    private val token = "v2.0a1b2c3d.1999999999.${"f".repeat(64)}"
 
     /** A server whose claim answers are scripted, one per request; the last one repeats. */
     private class Server(private val checkout: String?, private val claims: List<Triple<Int, String, String?>>) : AutoCloseable {

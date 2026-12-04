@@ -143,7 +143,7 @@ A second `meta` while receiving → `decline{busy}` at seq 1 without creating st
 Client → server:
 
 ```jsonc
-{"type":"join","room":"<hex>","token":"<exp>.<64 hex> | \"\""}
+{"type":"join","room":"<hex>","token":"v2.<8 hex key ID>.<exp>.<64 hex> | \"\""}
 {"type":"offer","offer":{"type":"offer","sdp":"..."}}
 {"type":"answer","answer":{"type":"answer","sdp":"..."}}
 {"type":"candidate","candidate":{"candidate":"...","sdpMid":"0","sdpMLineIndex":0,"usernameFragment":"..."}}

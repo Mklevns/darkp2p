@@ -81,8 +81,8 @@ class ServerApiTest {
         val byPayment = PendingClaim(order, 1, invoiceId = "5000000001", paymentId = "4000000001")
         val byInvoice = PendingClaim(order, 1, invoiceId = "5000000001")
 
-        Fake(mapOf("/api/claim" to answer(200, """{"ready":true,"token":"1999999999.${"a".repeat(64)}"}"""))).use { fake ->
-            assertEquals("1999999999.${"a".repeat(64)}", assertIs<ClaimResult.Token>(fake.api.claim(byPayment)).token)
+        Fake(mapOf("/api/claim" to answer(200, """{"ready":true,"token":"v2.0a1b2c3d.1999999999.${"a".repeat(64)}"}"""))).use { fake ->
+            assertEquals("v2.0a1b2c3d.1999999999.${"a".repeat(64)}", assertIs<ClaimResult.Token>(fake.api.claim(byPayment)).token)
             fake.api.claim(byInvoice)
             // The payment ID is preferred; the order ID's colon is escaped as the page escapes it.
             assertTrue(fake.seen[0].startsWith("GET /api/claim?paymentId=4000000001&orderId=pro-1d%3A${"ab".repeat(16)} "), fake.seen[0])
