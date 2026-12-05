@@ -350,4 +350,13 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - The release workflow has not run; it needs a pushed tag.
   - Phases 0–4 were merged and ran CI through pull request #27. This pull request is the first CI run of Phase 5, including its Android SDK module changes (v2 token fixtures and `RoomTexts`).
 - **Merged** `main` into the branch. It had gained the on-device emulator job (`android-device`) and a relay-handshake fix in `InteropTest`. The emulator job's actions are now pinned by SHA too (`android-emulator-runner` v2.38.0, `upload-artifact` v7.0.2).
+- **First CI run (PR #30): Trivy failed the image**:
+  - 7 HIGH findings in Alpine's busybox and ssl_client, fixed in `1.37.0-r32`.
+  - Dozens in the npm and yarn shipped with the `node` base image (`tar`, `cross-spawn`, `brace-expansion`, ...).
+  - None in `ws` or the server.
+  - **Fix:** the `Dockerfile` now runs `apk upgrade` and deletes npm, npx, corepack and yarn after `npm ci`. The server only needs `node`, and nothing ran npm in the container.
+  - **Checked locally**, with the sandbox CA as a build secret and the `apk` step left out because it cannot reach the Alpine mirrors here:
+    - `ws` loads, and `/health` answers `ok`;
+    - the healthcheck reports `healthy`;
+    - Trivy reports only the 7 Alpine findings that `apk upgrade` removes.
 

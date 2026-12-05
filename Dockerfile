@@ -9,7 +9,16 @@ ENV NODE_ENV=production
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# Install ws, then drop the package managers: the server needs only node.
+# They are never run in production, and their bundled libraries (tar,
+# cross-spawn, ...) would otherwise be shipped and flagged by the image scan.
+# apk upgrade picks up Alpine fixes released after the base image was built.
+RUN npm ci --omit=dev \
+ && npm cache clean --force \
+ && apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules /opt/yarn-* \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+      /usr/local/bin/yarn /usr/local/bin/yarnpkg /root/.npm
 
 COPY server.js ./
 COPY public ./public
