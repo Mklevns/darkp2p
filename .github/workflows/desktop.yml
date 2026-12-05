@@ -127,4 +127,8 @@ jobs:
         run: cargo build -p cli --locked
 
       - name: CLI against the page and server.js
+        # The free-space test mounts a tmpfs (the runner has passwordless sudo);
+        # it must run here, not skip.
+        env:
+          DARKP2P_REQUIRE_TMPFS: "1"
         run: DARKP2P_CLI=desktop/target/debug/darkp2p node --test --test-concurrency=1 test/interop/desktop.mjs

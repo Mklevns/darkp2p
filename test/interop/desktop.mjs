@@ -17,7 +17,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -193,6 +193,14 @@ function cli(args, { input } = {}) {
       if (m) return m;
       if (Date.now() > end || proc.exitCode !== null) {
         throw new Error(`CLI: no ${re} in time\nstdout:\n${res.out}\nstderr:\n${res.err}`);
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  };
+  res.waitErr = async (re, timeoutMs = 30_000) => {
+    for (const end = Date.now() + timeoutMs; !re.test(res.err); ) {
+      if (Date.now() > end || proc.exitCode !== null) {
+        throw new Error(`CLI: no ${re} on stderr in time\nstdout:\n${res.out}\nstderr:\n${res.err}`);
       }
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -619,6 +627,241 @@ test('Hide my IP and Tor changed mid-room: a clean rejoin each time, then the fi
 });
 
 // The recorder's own parser, on a frame built here.
+// ---------------------------------------------------------------------------
+// Storage (D3): large files, folders, free space
+// ---------------------------------------------------------------------------
+
+// Writes `size` pseudo-random bytes to `path` without holding them; returns their SHA-256.
+async function bigFile(path, size) {
+  const hash = createHash('sha256');
+  const out = createWriteStream(path);
+  const chunk = 4 * 1024 * 1024;
+  for (let done = 0; done < size; ) {
+    const n = Math.min(chunk, size - done);
+    const b = randomBytes(n);
+    hash.update(b);
+    if (!out.write(b)) await once(out, 'drain');
+    done += n;
+  }
+  out.end();
+  await once(out, 'close');
+  return hash.digest('hex');
+}
+
+async function hashFile(path) {
+  const hash = createHash('sha256');
+  for await (const b of createReadStream(path, { highWaterMark: 4 * 1024 * 1024 })) hash.update(b);
+  return hash.digest('hex');
+}
+
+// Linux: the process's peak resident memory (VmHWM), read until it exits.
+function watchRss(pid) {
+  let peakKb = 0;
+  const read = () => {
+    try {
+      const m = /VmHWM:\s+(\d+) kB/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'));
+      if (m) peakKb = Math.max(peakKb, Number(m[1]));
+    } catch { /* exited */ }
+  };
+  const timer = setInterval(read, 100);
+  timer.unref();
+  return { stop() { read(); clearInterval(timer); return peakKb; } };
+}
+
+const RSS_LIMIT_KB = 150 * 1024;
+
+function assertRss(t, peakKb, what) {
+  if (process.platform !== 'linux') return;
+  t.diagnostic(`${what}: peak resident memory ${Math.round(peakKb / 1024)} MB`);
+  assert.ok(peakKb > 0, `${what}: no memory reading`);
+  assert.ok(peakKb < RSS_LIMIT_KB, `${what}: peak resident memory ${Math.round(peakKb / 1024)} MB`);
+}
+
+// A tmpfs of `mb` MB, as root or through passwordless sudo; null if neither works.
+function tmpfs(mb) {
+  if (process.platform !== 'linux') return null;
+  const dir = mkdtempSync(join(WORK, 'tmpfs-'));
+  const root = process.getuid?.() === 0;
+  const run = (args) => execFileSync(root ? args[0] : 'sudo', root ? args.slice(1) : ['-n', ...args], { stdio: 'ignore' });
+  try {
+    run(['mount', '-t', 'tmpfs', '-o', `size=${mb}m,mode=1777`, 'tmpfs', dir]);
+  } catch {
+    return null;
+  }
+  return { dir, unmount: () => { try { run(['umount', dir]); } catch { /* already gone */ } } };
+}
+
+// Writes into `dir` until the file system is full.
+function fillDisk(dir) {
+  const fd = openSync(join(dir, 'filler'), 'w');
+  const block = Buffer.alloc(1024 * 1024, 1);
+  try {
+    for (;;) writeSync(fd, block);
+  } catch (e) {
+    assert.equal(e.code, 'ENOSPC');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Relative path -> SHA-256 (null for a folder) of everything under `dir`.
+function treeOf(dir) {
+  const out = {};
+  const walk = (d, prefix) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const rel = `${prefix}${e.name}`;
+      if (e.isDirectory()) {
+        out[`${rel}/`] = null;
+        walk(join(d, e.name), `${rel}/`);
+      } else {
+        out[rel] = sha256(readFileSync(join(d, e.name)));
+      }
+    }
+  };
+  walk(dir, '');
+  return out;
+}
+
+const BIG_MB = Number(process.env.DARKP2P_BIG_MB || 256);
+const BIG_TIMEOUT_S = Math.max(300, Math.ceil(BIG_MB / 4));
+
+test(`a ${BIG_MB} MB file both ways: the CLI stays under 150 MB resident and both sides print the same SHA-256`, { timeout: 4 * BIG_TIMEOUT_S * 1000 }, async (t) => {
+  const r = await room();
+  try {
+    const page = await r.page({ persistent: true });
+    const dir = mkdtempSync(join(WORK, 'big-'));
+    const src = join(dir, 'big.bin');
+    const hash = await bigFile(src, BIG_MB * 1024 * 1024);
+
+    // CLI -> page (the page streams it to its private storage).
+    let seen = (await safetyLines(page)).length;
+    const downloads = (await page.state()).downloads;
+    const tx = cli(['send', r.link, src, '--timeout', String(BIG_TIMEOUT_S)]);
+    const txRss = watchRss(tx.proc.pid);
+    const txStart = Date.now();
+    assert.equal((await tx.waitOut(/safety-number (\d{3} \d{3})/))[1], await nextSafety(page, seen));
+    await page.click('Accept', 30_000);
+    const got = await page.downloadPath(downloads, BIG_TIMEOUT_S * 1000);
+    await tx.done();
+    assertRss(t, txRss.stop(), 'sending');
+    t.diagnostic(`CLI -> page: ${Math.round((Date.now() - txStart) / 1000)} s`);
+    assert.match(tx.out, new RegExp(`^sha256 ${hash}$`, 'm'));
+    assert.equal(statSync(got).size, BIG_MB * 1024 * 1024);
+    assert.equal(await hashFile(got), hash);
+    rmSync(got, { force: true });
+
+    // page -> CLI
+    const inDir = mkdtempSync(join(WORK, 'big-in-'));
+    seen = (await safetyLines(page)).length;
+    const rx = cli(['receive', r.link, '--dir', inDir, '--timeout', String(BIG_TIMEOUT_S)]);
+    const rxRss = watchRss(rx.proc.pid);
+    const rxStart = Date.now();
+    assert.equal((await rx.waitOut(/safety-number (\d{3} \d{3})/))[1], await nextSafety(page, seen));
+    await page.sendPath(src);
+    await rx.done();
+    assertRss(t, rxRss.stop(), 'receiving');
+    t.diagnostic(`page -> CLI: ${Math.round((Date.now() - rxStart) / 1000)} s`);
+    assert.match(rx.out, new RegExp(`^sha256 ${hash}$`, 'm'));
+    assert.deepEqual(readdirSync(inDir), ['big.bin']);
+    assert.equal(await hashFile(join(inDir, 'big.bin')), hash);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(inDir, { recursive: true, force: true });
+  } finally {
+    await r.close();
+  }
+});
+
+test('a 10 000-file folder goes as one tar: the page gets <folder>.tar, a CLI receiver unpacks it', { timeout: 600_000 }, async () => {
+  const base = mkdtempSync(join(WORK, 'folder-'));
+  const root = join(base, 'album');
+  for (let d = 0; d < 100; d++) mkdirSync(join(root, `d${d}`, 'inner'), { recursive: true });
+  for (let i = 0; i < 10_000; i++) {
+    writeFileSync(join(root, `d${i % 100}`, i % 7 ? `f${i}.txt` : `inner/é ${i}.bin`), `content ${i}\n`.repeat(i % 50));
+  }
+  writeFileSync(join(root, 'n'.repeat(140)), 'a long name');
+  const want = treeOf(root);
+  const r = await room();
+  try {
+    // CLI -> page: the browser saves one archive that any tar reads.
+    const page = await r.page();
+    const seen = (await safetyLines(page)).length;
+    const downloads = (await page.state()).downloads;
+    const tx = cli(['send', r.link, root, '--timeout', '300']);
+    await nextSafety(page, seen);
+    await page.waitForLog(/album\.tar/, 120_000);
+    await page.click('Accept', 30_000);
+    const tarPath = await page.downloadPath(downloads, 300_000);
+    await tx.done();
+    const listed = execFileSync('tar', ['-tf', tarPath], { maxBuffer: 64 * 1024 * 1024 }).toString().trim().split('\n');
+    assert.equal(listed.filter((l) => !l.endsWith('/')).length, 10_001);
+    const unpacked = mkdtempSync(join(WORK, 'systar-'));
+    execFileSync('tar', ['-xf', tarPath, '-C', unpacked]);
+    assert.deepEqual(treeOf(join(unpacked, 'album')), want);
+    const sentHash = /^sha256 ([0-9a-f]{64})$/m.exec(tx.out)[1];
+    assert.equal(await hashFile(tarPath), sentHash);
+    await page.close();
+  } finally {
+    await r.close();
+  }
+
+  // CLI -> CLI with --extract: the folder itself appears, and no archive is left.
+  const r2 = await room();
+  try {
+    const inDir = mkdtempSync(join(WORK, 'folder-in-'));
+    const rx = cli(['receive', r2.link, '--dir', inDir, '--extract', '--timeout', '300']);
+    const tx = cli(['send', r2.link, root, '--timeout', '300']);
+    await tx.done();
+    await rx.done();
+    assert.match(rx.out, /^extracted 10001 files$/m);
+    assert.equal(/^sha256 (\w+)$/m.exec(rx.out)[1], /^sha256 (\w+)$/m.exec(tx.out)[1]);
+    assert.deepEqual(readdirSync(inDir), ['album']);
+    assert.deepEqual(treeOf(join(inDir, 'album')), want);
+  } finally {
+    await r2.close();
+  }
+});
+
+test('free space: a file that cannot fit is declined with size; a disk that fills mid-file aborts with disk and leaves nothing', { timeout: 300_000 }, async (t) => {
+  const fs = tmpfs(640);
+  if (!fs) {
+    assert.ok(!process.env.DARKP2P_REQUIRE_TMPFS, 'DARKP2P_REQUIRE_TMPFS is set but no tmpfs could be mounted');
+    t.skip('needs a tmpfs: root, or passwordless sudo');
+    return;
+  }
+  const r = await room();
+  try {
+    const src = join(mkdtempSync(join(WORK, 'disk-')), 'big.bin');
+    await bigFile(src, 512 * 1024 * 1024);
+    // 640 MB less 100 MB is under 512 MB plus the 64 MB kept free.
+    writeFileSync(join(fs.dir, 'filler'), Buffer.alloc(100 * 1024 * 1024));
+    const page = await r.page();
+    const seen = (await safetyLines(page)).length;
+    const rx = cli(['receive', r.link, '--dir', fs.dir, '--timeout', '240']);
+    assert.equal((await rx.waitOut(/safety-number (\d{3} \d{3})/))[1], await nextSafety(page, seen));
+    await page.sendPath(src);
+    await page.waitForLog(/too large for the peer/, 60_000);
+    await rx.waitErr(/declined a file: not enough free space/);
+    assert.deepEqual(readdirSync(fs.dir), ['filler']);
+
+    // Now it fits; once the part file exists, the disk fills up.
+    rmSync(join(fs.dir, 'filler'));
+    await page.sendPath(src);
+    for (const end = Date.now() + 60_000; !readdirSync(fs.dir).some((n) => n.endsWith('.part')); ) {
+      assert.ok(Date.now() < end, 'no part file appeared');
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    fillDisk(fs.dir);
+    const code = await rx.exit;
+    assert.notEqual(code, 0);
+    assert.match(rx.err, /not received: ReceiveAborted/);
+    await page.waitForLog(/Receiver aborted .*\(disk\)/, 60_000);
+    assert.deepEqual(readdirSync(fs.dir), ['filler']);
+  } finally {
+    await r.close();
+    fs.unmount();
+  }
+});
+
 test('the frame parser reads masked client frames', () => {
   const payload = Buffer.from('{"type":"join"}');
   const key = randomBytes(4);

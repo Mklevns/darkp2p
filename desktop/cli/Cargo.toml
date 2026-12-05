@@ -12,6 +12,7 @@ name = "darkp2p"
 path = "src/main.rs"
 
 [dependencies]
+storage = { path = "../storage" }
 protocol = { path = "../protocol" }
 transport = { path = "../transport" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "time", "io-std", "io-util"] }

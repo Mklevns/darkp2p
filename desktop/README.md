@@ -5,12 +5,13 @@ page and the Android app. It talks to the existing server and peers exactly as
 they do: no backend or wire changes. The plan, its invariants and its phases
 are Track D in [`docs/improvements/PLAN.md`](../docs/improvements/PLAN.md).
 
-**Status: Phase D2.** `protocol` passes every group of both vector files and
+**Status: Phase D3.** `protocol` passes every group of both vector files and
 the ported Android machine tests. `transport` carries it over real sockets:
 signaling, the WebRTC DataChannel, the WebSocket relay and Tor (SOCKS5h). The
 CLI sends and receives with the page in every privacy mode
-(`test/interop/desktop.mjs`). `storage`, `os-integration` and `app` are still
-empty.
+(`test/interop/desktop.mjs`). `storage` streams files of any size the disk
+holds, sends folders as one tar and unpacks them safely. `os-integration` and
+`app` are still empty.
 
 ## The CLI
 
@@ -19,11 +20,11 @@ cargo run -p cli -- link
 ```
 
 ```bash
-cargo run -p cli -- send '<link>' report.pdf photo.jpg
+cargo run -p cli -- send '<link>' report.pdf photo.jpg ~/Pictures/album
 ```
 
 ```bash
-cargo run -p cli -- receive '<link>' --dir ~/Downloads --count 2
+cargo run -p cli -- receive '<link>' --dir ~/Downloads --count 3 --extract
 ```
 
 The link is the whole URL with its `#fragment`; quote it. Options:
@@ -32,12 +33,23 @@ The link is the whole URL with its `#fragment`; quote it. Options:
 * `--hide-ip` hides this device's address: TURN only with a Pro token, otherwise the relay.
 * `--tor` (or `--socks 127.0.0.1:9150`) connects only through Tor, naming every host through SOCKS5h. WebRTC is never created and nothing is resolved locally.
 * `--token-file <path>` reads a Pro token from a file (or from `DARKP2P_TOKEN`), never from the command line.
+* `--extract` (receive) unpacks each received `.tar` into a folder beside it and deletes the archive. Only files and folders are made, under names made safe; an archive with an absolute path, a `..`, a link or a device is refused whole and kept as it is. It is also refused past 100 000 entries or 64 levels.
 * `--control` reads `hide-ip on|off` and `tor on|off` on standard input and rejoins the room under the new setting.
 
 Status goes to standard error. Standard output has a few stable lines:
-`transport direct|turn|relay`, `safety-number 123 456`, `sent n/m` and
-`saved n/m`. A received file appears under its final name only once verified;
-until then it is a hidden `.darkp2p-*.part` file.
+`transport direct|turn|relay`, `safety-number 123 456`, `sha256 <hex>`,
+`sent n/m`, `saved n/m` and `extracted n files`. Each `sha256` line is the
+hash of the file just sent or saved, for comparing with the peer's. (Each frame
+is already authenticated; this is for people.)
+
+Sending:
+* A folder goes as one `<folder>.tar`. Any receiver, a browser included, gets that archive. Links and special files in it are left out, and it carries no times or owners.
+* A file that changes while it is sent fails the transfer.
+
+Receiving:
+* A received file appears under its final name only once verified. Until then it is a hidden `.darkp2p-*.part` file, which is deleted if the transfer fails.
+* An existing file is never replaced: the new one gets ` (2)`.
+* A file that would leave less than 64 MB free is declined with `size`, and the sender sees "too large".
 
 ## Crates
 
@@ -48,7 +60,7 @@ until then it is a hidden `.darkp2p-*.part` file.
 | `storage` | `.part` files with fsync and rename, streaming SHA-256, free-space checks, safe names, tar. | D3 |
 | `os-integration` | Tray, notifications, sleep inhibition, deep links, single instance, file-manager entries, keychain. | D4 |
 | `app` | The Tauri shell and its local UI. | D4 |
-| `cli` | `darkp2p send`, `darkp2p receive`, `darkp2p --version`. | D2 |
+| `cli` | `darkp2p send`, `darkp2p receive`, `darkp2p --version`. | D2, D3 |
 
 ## Build and check
 
