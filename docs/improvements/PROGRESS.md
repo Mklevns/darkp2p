@@ -547,3 +547,27 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - `test/interop/desktop.mjs` (debug CLI, `DARKP2P_REQUIRE_TMPFS=1`): 16/16 PASS in two full runs before the review fixes, and 17/17 after them (4 new in D3).
   - `DARKP2P_BIG_MB=4096` with the release CLI: PASS.
   - `android/` was not touched.
+- **Review of PR #42** (Sourcery and Copilot on ab02b71; 23 comments, about 15 distinct findings), checked against the code:
+  - **CI (Windows):** `system_tar_reads_the_archive` failed. Windows' tar read the bare ustar name `é ü.bin` in the console code page. A name that is not ASCII now also goes in a pax `path` record, which every reader takes as UTF-8; the same fix applies to the folders the page receives.
+  - **Fixed:**
+    - A listed file swapped for a symbolic link (or reached through a parent folder replaced by one) was read and sent. On Unix the opened file must have the listed device and inode; on Windows only the modification-time check below applies. A test swaps a file for a link to one outside the folder.
+    - A same-size edit to a file in a sent folder went unnoticed. The modification time is checked as for single files.
+    - Stale I/O jobs of an interrupted receive could write into, or delete, the retry's part file. `TransferProgress` now carries this side's transfer number (local only, not on the wire), and the CLI's and the app's part file is bound to it.
+    - The folder scanner held a directory's whole listing before applying the 100 000-entry cap. It now counts while listing.
+    - A file 64 folders down was sent but refused by the receiver; the scanner now counts the file's name as the receiver does.
+    - Folders whose safe names are the same (`a?` and `a*`) were merged. Each folder of an archive now gets its own (`a_`, `a_ (2)`), with at most 100 000 folders and 16 MiB of names kept.
+    - A name cut to 200 bytes could end as a device name (`CON` and spaces). The device-name check now runs after the cut.
+    - On Linux and macOS an unpacked folder's final name is reserved with an exclusive `mkdir` before the rename, so it can no longer replace another process's empty folder. Windows' rename never replaces a folder.
+    - A Unix name with `\` made the receiver refuse the archive; the sender writes `_` instead.
+    - A global pax header with `path` or `size` is refused rather than ignored.
+    - The free-space check used the offered name to decide whether a `.tar` would be unpacked; it now uses the name it is saved under.
+    - Flushing a DataChannel on close is bounded at 2 s inside the 3 s close timeout, so the connection is always closed.
+    - **Found by the interop run, not by the review:** leaving a room aborted the signaling sockets' writers at once. A relay frame still queued, such as a receiver's completion, could be lost, and the sender ended with `SentUnconfirmed` (the relay-budget test, once in a full run). Each writer now gets up to 2 s to write its queue and close the socket, as the DataChannel does since D3.
+  - **Not changed** (replied on the threads):
+    - A part file's commit renames over its own exclusive reservation; `std::fs::rename` replaces a file on Windows too, and the Windows job passes.
+    - Free space that cannot be read does not refuse the file: some file systems cannot report it, and a full disk still aborts cleanly with `disk` (the D3 gate).
+    - Names that are not UTF-8 are sent lossily rather than refused; unpacking never overwrites, so nothing is lost.
+    - An empty file that grows after being listed is sent as listed.
+    - A commit interrupted before the sender hears of it can be saved twice on a retry. The page and Android behave the same, so a change belongs to all three clients.
+    - An `outstanding_bytes` error ends the flush: the channel is closed and nothing more can leave it.
+  - **Gates:** cargo 152/152 for these fixes alone (8 new tests); with D4, 196/196.

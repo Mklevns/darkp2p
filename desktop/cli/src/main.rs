@@ -543,7 +543,10 @@ async fn drive(
                     Some(inc) if inc.phase == "offered" && command == Command::Receive => {
                         if !accepting {
                             accepting = true;
-                            let tar = inc.name.to_ascii_lowercase().ends_with(".tar");
+                            // The name it will be saved under decides whether it is unpacked.
+                            let tar = storage::names::safe_file_name(&inc.name)
+                                .to_ascii_lowercase()
+                                .ends_with(".tar");
                             let copies = if progress.extract && tar { 2 } else { 1 };
                             match storage::space::fits(dest, inc.size, copies) {
                                 Ok(true) => {}
@@ -561,7 +564,8 @@ async fn drive(
                                 .lock()
                                 .map_err(|_| "I/O state lost".to_owned())
                                 .and_then(|mut io| {
-                                    io.prepare_incoming(&inc.name).map_err(|e| e.to_string())
+                                    io.prepare_incoming(inc.transfer, &inc.name)
+                                        .map_err(|e| e.to_string())
                                 });
                             match prepared {
                                 Ok(()) => room.post(RoomInput::AcceptIncoming).await,

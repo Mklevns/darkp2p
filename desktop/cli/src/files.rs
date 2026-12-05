@@ -11,7 +11,8 @@ use transport::TransferIo;
 
 pub struct CliIo {
     outgoing: Option<Source>,
-    incoming: Option<PartFile>,
+    /// The accepted offer's transfer number and its part file.
+    incoming: Option<(u64, PartFile)>,
     dir: PathBuf,
     /// The files received so far (`receive` reports how many).
     pub saved: Vec<Saved>,
@@ -22,7 +23,7 @@ impl std::fmt::Debug for CliIo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CliIo")
             .field("outgoing", &self.outgoing)
-            .field("incoming", &self.incoming)
+            .field("incoming", &self.incoming.as_ref().map(|(_, p)| p))
             .field("saved", &self.saved.len())
             .finish_non_exhaustive()
     }
@@ -49,16 +50,28 @@ impl CliIo {
         self.outgoing.as_ref().and_then(Source::sha256)
     }
 
-    /// Opens a part file for an accepted offer named `name` (as the sender gave it).
-    pub fn prepare_incoming(&mut self, name: &str) -> io::Result<()> {
-        self.incoming = Some(PartFile::create(&self.dir, name)?);
+    /// Opens a part file for the accepted offer `transfer` (the snapshot's
+    /// number for it), named `name` as the sender gave it.
+    pub fn prepare_incoming(&mut self, transfer: u64, name: &str) -> io::Result<()> {
+        self.incoming = Some((transfer, PartFile::create(&self.dir, name)?));
         Ok(())
     }
 
-    fn part(&mut self) -> io::Result<&mut PartFile> {
-        self.incoming
-            .as_mut()
-            .ok_or_else(|| io::Error::other("no incoming file"))
+    /// The part file of `transfer`. A job left from an earlier transfer
+    /// (interrupted, then offered again) finds none: it never touches a retry's file.
+    fn part(&mut self, transfer: u64) -> io::Result<&mut PartFile> {
+        match self.incoming.as_mut() {
+            Some((t, part)) if *t == transfer => Ok(part),
+            _ => Err(io::Error::other("no incoming file for this transfer")),
+        }
+    }
+
+    fn take_part(&mut self, transfer: u64) -> Option<PartFile> {
+        if self.incoming.as_ref().is_some_and(|(t, _)| *t == transfer) {
+            self.incoming.take().map(|(_, part)| part)
+        } else {
+            None
+        }
     }
 }
 
@@ -70,21 +83,20 @@ impl TransferIo for CliIo {
             .read_at(offset, length)
     }
 
-    fn write(&mut self, _transfer: u64, bytes: &[u8]) -> io::Result<()> {
-        self.part()?.write(bytes)
+    fn write(&mut self, transfer: u64, bytes: &[u8]) -> io::Result<()> {
+        self.part(transfer)?.write(bytes)
     }
 
-    fn commit(&mut self, _transfer: u64) -> io::Result<()> {
+    fn commit(&mut self, transfer: u64) -> io::Result<()> {
         let part = self
-            .incoming
-            .take()
-            .ok_or_else(|| io::Error::other("no incoming file"))?;
+            .take_part(transfer)
+            .ok_or_else(|| io::Error::other("no incoming file for this transfer"))?;
         self.saved.push(part.commit()?);
         Ok(())
     }
 
-    fn discard(&mut self, _transfer: u64) -> io::Result<()> {
-        if let Some(part) = self.incoming.take() {
+    fn discard(&mut self, transfer: u64) -> io::Result<()> {
+        if let Some(part) = self.take_part(transfer) {
             part.discard();
         }
         Ok(())
@@ -106,14 +118,14 @@ mod tests {
     fn a_received_file_appears_only_when_committed() {
         let dir = scratch();
         let mut io = CliIo::new(dir.clone());
-        io.prepare_incoming("../a.txt").unwrap();
+        io.prepare_incoming(1, "../a.txt").unwrap();
         io.write(1, b"new ").unwrap();
         io.write(1, b"bytes").unwrap();
         io.commit(1).unwrap();
         assert_eq!(io.saved[0].path, dir.join("_a.txt"));
         assert_eq!(fs::read(&io.saved[0].path).unwrap(), b"new bytes");
 
-        io.prepare_incoming("b.bin").unwrap();
+        io.prepare_incoming(2, "b.bin").unwrap();
         io.write(2, b"partial").unwrap();
         io.discard(2).unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
@@ -123,6 +135,25 @@ mod tests {
             !shown.contains("a.txt") && !shown.contains("darkp2p-"),
             "{shown}"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Jobs left from an interrupted transfer never touch the retry's file.
+    #[test]
+    fn stale_jobs_leave_a_retry_alone() {
+        let dir = scratch();
+        let mut io = CliIo::new(dir.clone());
+        io.prepare_incoming(1, "a.bin").unwrap();
+        io.write(1, b"old").unwrap();
+        // Interrupted; the sender offers it again as transfer 2.
+        io.prepare_incoming(2, "a.bin").unwrap();
+        assert!(io.write(1, b"stale").is_err());
+        io.discard(1).unwrap();
+        assert!(io.commit(1).is_err());
+        io.write(2, b"new").unwrap();
+        io.commit(2).unwrap();
+        assert_eq!(fs::read(&io.saved[0].path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 

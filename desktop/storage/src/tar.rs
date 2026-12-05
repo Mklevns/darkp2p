@@ -2,10 +2,13 @@
 //! advance, so any receiver, a browser included, gets `<folder>.tar`; and
 //! unpacked safely by a desktop receiver that asks for it.
 //!
-//! The archive is POSIX ustar with pax records for paths over 100 bytes and
-//! sizes past 8 GiB. It carries no times, owners or permissions beyond
+//! The archive is POSIX ustar with pax records for paths over 100 bytes or
+//! not ASCII (pax is UTF-8 by definition; a bare ustar name is read in the
+//! local code page by some tars, Windows' among them), and for sizes past
+//! 8 GiB. It carries no times, owners or permissions beyond
 //! file/folder: nothing about the sender's machine but names and content.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -39,12 +42,40 @@ struct Entry {
     size: u64,
     /// Where its first header starts in the archive.
     start: u64,
+    /// What the file was when listed: checked when it is opened and at its last byte.
+    seen: Seen,
+}
+
+/// A listed file's modification time and, on Unix, its identity, so a file
+/// edited in place or swapped (for a link to something outside the folder,
+/// or through a parent folder replaced by one) is noticed while it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Seen {
+    modified: Option<std::time::SystemTime>,
+    /// (device, inode)
+    id: Option<(u64, u64)>,
+}
+
+impl Seen {
+    fn of(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            Some((meta.dev(), meta.ino()))
+        };
+        #[cfg(not(unix))]
+        let id = None;
+        Self {
+            modified: meta.modified().ok(),
+            id,
+        }
+    }
 }
 
 impl Entry {
     fn pax(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.name.len() > 100 {
+        if self.name.len() > 100 || !self.name.is_ascii() {
             pax_record(&mut out, "path", &self.name);
         }
         if self.size > USTAR_MAX_SIZE {
@@ -159,20 +190,49 @@ impl TarSource {
         // (path on disk, name in archive, depth)
         let mut stack = vec![(root.to_owned(), format!("{top}/"), 1usize)];
         while let Some((dir, prefix, depth)) = stack.pop() {
-            push(&mut entries, Kind::Dir, prefix.clone(), dir.clone(), 0)?;
-            let mut children: Vec<_> = fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+            push(
+                &mut entries,
+                Kind::Dir,
+                prefix.clone(),
+                dir.clone(),
+                0,
+                Seen::default(),
+            )?;
+            // Counted as they are listed: a folder with millions of children
+            // is refused before they are all held in memory.
+            let mut children = Vec::new();
+            for child in fs::read_dir(&dir)? {
+                if entries.len() + stack.len() + children.len() + skipped as usize >= MAX_ENTRIES {
+                    return Err(io::Error::other("the folder holds too many files"));
+                }
+                children.push(child?);
+            }
             children.sort_by_key(|e| e.file_name());
             let mut dirs = Vec::new();
             for child in children {
                 let meta = fs::symlink_metadata(child.path())?;
-                let name = format!("{prefix}{}", child.file_name().to_string_lossy());
+                // A `\` is a separator to Windows and to the receiver: never
+                // inside a name in the archive (where it could also form `..`).
+                let part = child.file_name().to_string_lossy().replace('\\', "_");
+                let name = format!("{prefix}{part}");
                 if meta.is_dir() {
                     if depth + 1 > MAX_DEPTH {
                         return Err(io::Error::other("the folder is nested too deeply"));
                     }
                     dirs.push((child.path(), format!("{name}/"), depth + 1));
                 } else if meta.is_file() {
-                    push(&mut entries, Kind::File, name, child.path(), meta.len())?;
+                    // As the receiver counts it: the folders and the file's name.
+                    if depth + 1 > MAX_DEPTH {
+                        return Err(io::Error::other("the folder is nested too deeply"));
+                    }
+                    push(
+                        &mut entries,
+                        Kind::File,
+                        name,
+                        child.path(),
+                        meta.len(),
+                        Seen::of(&meta),
+                    )?;
                 } else {
                     skipped += 1;
                 }
@@ -254,7 +314,12 @@ impl TarSource {
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
         if self.open.as_ref().is_none_or(|(open, _)| *open != i) {
-            self.open = Some((i, File::open(&self.entries[i].path)?));
+            let file = File::open(&self.entries[i].path)?;
+            // Not the file that was listed (replaced, or reached through a link now).
+            if Seen::of(&file.metadata()?).id != self.entries[i].seen.id {
+                return Err(changed(io::ErrorKind::InvalidData.into()));
+            }
+            self.open = Some((i, file));
         }
         let Some((_, file)) = self.open.as_mut() else {
             return Err(io::Error::other("no open file"));
@@ -264,8 +329,11 @@ impl TarSource {
         out.resize(from + length, 0);
         file.read_exact(&mut out[from..]).map_err(changed)?;
         let size = self.entries[i].size;
-        if offset + length as u64 == size && file.metadata()?.len() != size {
-            return Err(changed(io::ErrorKind::InvalidData.into()));
+        if offset + length as u64 == size {
+            let meta = file.metadata()?;
+            if meta.len() != size || Seen::of(&meta) != self.entries[i].seen {
+                return Err(changed(io::ErrorKind::InvalidData.into()));
+            }
         }
         Ok(())
     }
@@ -281,6 +349,7 @@ fn push(
     name: String,
     path: PathBuf,
     size: u64,
+    seen: Seen,
 ) -> io::Result<()> {
     if entries.len() >= MAX_ENTRIES {
         return Err(io::Error::other("the folder holds too many files"));
@@ -294,6 +363,7 @@ fn push(
         path,
         size,
         start: 0,
+        seen,
     });
     Ok(())
 }
@@ -361,6 +431,7 @@ fn unpack(archive: &Path, staging: &Path) -> io::Result<(u64, u64)> {
     let limit = file.metadata()?.len();
     let mut r = BufReader::new(file);
     let (mut files, mut bytes, mut entries) = (0u64, 0u64, 0usize);
+    let mut folders = Folders::default();
     let mut long_path: Option<String> = None;
     let mut long_size: Option<u64> = None;
     let mut block = [0u8; BLOCK as usize];
@@ -383,7 +454,15 @@ fn unpack(archive: &Path, staging: &Path) -> io::Result<(u64, u64)> {
                 let mut data = vec![0u8; size as usize];
                 r.read_exact(&mut data)?;
                 skip(&mut r, padded(size) - size)?;
-                if flag == b'x' {
+                if flag == b'g' {
+                    // A global path or size would apply to every entry after it.
+                    if parse_pax(&data)?
+                        .iter()
+                        .any(|(k, _)| k == "path" || k == "size")
+                    {
+                        return Err(refuse("global path or size"));
+                    }
+                } else if flag == b'x' {
                     for (key, value) in parse_pax(&data)? {
                         match key.as_str() {
                             "path" => long_path = Some(value),
@@ -415,15 +494,13 @@ fn unpack(archive: &Path, staging: &Path) -> io::Result<(u64, u64)> {
             Some(p) => p,
             None => ustar_name(&block)?,
         };
-        let parts = safe_parts(&name)?;
+        let parts = checked_parts(&name)?;
         let is_dir = flag == b'5' || (name.ends_with('/') && size == 0);
         if is_dir {
             if size != 0 {
                 return Err(refuse("a folder with content"));
             }
-            if !parts.is_empty() {
-                fs::create_dir_all(join(staging, &parts))?;
-            }
+            folders.path(staging, &parts)?;
             continue;
         }
         let Some((file_name, parents)) = parts.split_last() else {
@@ -433,9 +510,8 @@ fn unpack(archive: &Path, staging: &Path) -> io::Result<(u64, u64)> {
             .checked_add(size)
             .filter(|&b| b <= limit)
             .ok_or_else(|| refuse("more content than the archive holds"))?;
-        let parent = join(staging, parents);
-        fs::create_dir_all(&parent)?;
-        let path = names::reserve_file(&parent, file_name)?;
+        let parent = folders.path(staging, parents)?;
+        let path = names::reserve_file(&parent, &names::safe_component(file_name))?;
         let mut out = OpenOptions::new().write(true).open(&path)?;
         let copied = io::copy(&mut (&mut r).take(size), &mut out)?;
         if copied != size {
@@ -448,10 +524,60 @@ fn unpack(archive: &Path, staging: &Path) -> io::Result<(u64, u64)> {
     Ok((files, bytes))
 }
 
-fn join(base: &Path, parts: &[String]) -> PathBuf {
-    let mut p = base.to_owned();
-    p.extend(parts);
-    p
+/// Most bytes of folder names [`Folders`] keeps while unpacking.
+const MAX_FOLDER_NAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// Where each folder of an archive went. Names are made safe one part at a
+/// time, and two folders whose safe names are the same (`a?` and `a*` are
+/// both `a_`; `A` and `a` on a disk that ignores case) get two folders,
+/// `a_` and `a_ (2)`, instead of one with both contents.
+#[derive(Default)]
+struct Folders {
+    /// (parent's index + 1, or 0 for the top; the name in the archive) → index.
+    ids: HashMap<(usize, String), usize>,
+    /// The name each folder was given on disk.
+    names: Vec<String>,
+    name_bytes: usize,
+}
+
+impl Folders {
+    /// The folder on disk for `parts` (names as in the archive), made if new.
+    fn path(&mut self, staging: &Path, parts: &[String]) -> io::Result<PathBuf> {
+        let mut parent = 0;
+        let mut path = staging.to_owned();
+        for part in parts {
+            let key = (parent, part.clone());
+            if let Some(&id) = self.ids.get(&key) {
+                path.push(&self.names[id]);
+                parent = id + 1;
+                continue;
+            }
+            self.name_bytes += part.len() * 2;
+            if self.names.len() >= MAX_ENTRIES || self.name_bytes > MAX_FOLDER_NAME_BYTES {
+                return Err(refuse("too many folders"));
+            }
+            let safe = names::safe_component(part);
+            let mut made = None;
+            for candidate in names::candidates(&safe) {
+                match fs::create_dir(path.join(&candidate)) {
+                    Ok(()) => {
+                        made = Some(candidate);
+                        break;
+                    }
+                    // Another folder or a file of this archive has the name.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            let name = made.ok_or_else(|| refuse("no free folder name"))?;
+            path.push(&name);
+            self.names.push(name);
+            let id = self.names.len() - 1;
+            self.ids.insert(key, id);
+            parent = id + 1;
+        }
+        Ok(path)
+    }
 }
 
 fn skip(r: &mut impl Read, n: u64) -> io::Result<()> {
@@ -465,7 +591,10 @@ fn skip(r: &mut impl Read, n: u64) -> io::Result<()> {
 
 /// The components of an archive path, each made safe; refuses absolute
 /// paths, drive letters, `..`, and paths too long or too deep.
-fn safe_parts(name: &str) -> io::Result<Vec<String>> {
+/// The parts of a path in an archive, as they are there: refused if absolute,
+/// a drive path, with `..`, too long or too deep. [`Folders`] and
+/// [`names::safe_component`] make each part safe.
+fn checked_parts(name: &str) -> io::Result<Vec<String>> {
     if name.len() > MAX_PATH_BYTES {
         return Err(refuse("path too long"));
     }
@@ -481,7 +610,7 @@ fn safe_parts(name: &str) -> io::Result<Vec<String>> {
         match part {
             "" | "." => continue,
             ".." => return Err(refuse("parent path")),
-            p => parts.push(names::safe_component(p)),
+            p => parts.push(p.to_owned()),
         }
     }
     if parts.len() > MAX_DEPTH {
@@ -809,6 +938,96 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A global pax header may not set a path or size for the entries after it.
+    #[test]
+    fn a_global_path_is_refused() {
+        let dir = crate::test_dir();
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        let mut records = Vec::new();
+        pax_record(&mut records, "path", "elsewhere");
+        let mut bytes = ustar_header("g", b'g', records.len() as u64).to_vec();
+        bytes.extend_from_slice(&records);
+        bytes.resize(padded(bytes.len() as u64) as usize, 0);
+        bytes.extend_from_slice(&hostile(&[("ok", b'0', b"x", &[])]));
+        fs::write(dir.join("g.tar"), &bytes).unwrap();
+        assert!(extract(&dir.join("g.tar"), &out).is_err());
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The sender refuses what this receiver would refuse: a file below 64 folders.
+    #[test]
+    fn a_file_nested_past_the_limit_is_not_sent() {
+        let dir = crate::test_dir();
+        let root = dir.join("top");
+        // The top folder and MAX_DEPTH - 2 below it: the file is the 64th part.
+        let deepest = (0..MAX_DEPTH - 2).fold(root.clone(), |p, _| p.join("d"));
+        fs::create_dir_all(&deepest).unwrap();
+        fs::write(deepest.join("f"), b"x").unwrap();
+        assert!(TarSource::scan(&root).is_ok());
+        fs::create_dir(deepest.join("d")).unwrap();
+        fs::write(deepest.join("d").join("f"), b"x").unwrap();
+        assert!(TarSource::scan(&root).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An edit that keeps the size is noticed too (by the modification time).
+    #[test]
+    fn a_same_size_edit_fails_the_read() {
+        let dir = crate::test_dir();
+        let root = dir.join("f");
+        fs::create_dir(&root).unwrap();
+        let file = root.join("same");
+        fs::write(&file, b"abcd").unwrap();
+        let then = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+        let mut src = TarSource::scan(&root).unwrap();
+        fs::write(&file, b"wxyz").unwrap();
+        assert!(src.read_at(0, src.size() as usize).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Unix name with `\` (even one that reads as `..` on Windows) goes as `_`.
+    #[cfg(unix)]
+    #[test]
+    fn backslashes_in_unix_names_are_not_separators() {
+        let dir = crate::test_dir();
+        let root = dir.join("top");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("..\\x"), b"1").unwrap();
+        let mut src = TarSource::scan(&root).unwrap();
+        let archive = dir.join("t.tar");
+        fs::write(&archive, whole(&mut src)).unwrap();
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        let got = extract(&archive, &out).unwrap();
+        let names: Vec<_> = tree(&got.path).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, [".._x"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A listed file swapped for a link to a file outside the folder is not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_for_a_link_is_not_read() {
+        let dir = crate::test_dir();
+        let root = dir.join("f");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a"), b"mine").unwrap();
+        fs::write(dir.join("secret"), b"nope").unwrap();
+        let mut src = TarSource::scan(&root).unwrap();
+        fs::remove_file(root.join("a")).unwrap();
+        std::os::unix::fs::symlink(dir.join("secret"), root.join("a")).unwrap();
+        assert!(src.read_at(0, src.size() as usize).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn hostile_names_inside_are_made_safe() {
         let dir = crate::test_dir();
@@ -831,6 +1050,29 @@ mod tests {
         assert_eq!(got.path, out.join("top"));
         let names: Vec<_> = tree(&got.path).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["_CON", "dup", "dup (2)", "name", "photogpj.exe"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Folders whose safe names are the same stay two folders.
+    #[test]
+    fn folders_that_clean_to_one_name_stay_apart() {
+        let dir = crate::test_dir();
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        let archive = dir.join("same.tar");
+        fs::write(
+            &archive,
+            hostile(&[
+                ("top/a?/", b'5', b"", &[]),
+                ("top/a?/x", b'0', b"1", &[]),
+                ("top/a*/y", b'0', b"2", &[]),
+                ("top/a?/z", b'0', b"3", &[]),
+            ]),
+        )
+        .unwrap();
+        let got = extract(&archive, &out).unwrap();
+        let names: Vec<_> = tree(&got.path).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["a_ (2)/", "a_ (2)/y", "a_/", "a_/x", "a_/z"]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -859,6 +1101,26 @@ mod tests {
         assert_eq!(src.entries(), 12);
         assert!(src.read_at(0, src.size() as usize).is_ok());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A name that is not ASCII is also in a pax record, which every reader
+    /// takes as UTF-8; an ASCII one is not, to keep archives small.
+    #[test]
+    fn names_that_are_not_ascii_get_a_pax_record() {
+        let entry = |name: &str| Entry {
+            kind: Kind::File,
+            name: name.to_owned(),
+            path: PathBuf::new(),
+            size: 1,
+            start: 0,
+            seen: Seen::default(),
+        };
+        assert!(entry("a/plain.txt").pax().is_empty());
+        let pax = entry("a/é ü.bin").pax();
+        assert_eq!(
+            parse_pax(&pax).unwrap(),
+            [("path".to_owned(), "a/é ü.bin".to_owned())]
+        );
     }
 
     #[test]

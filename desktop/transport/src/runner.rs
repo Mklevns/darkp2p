@@ -244,7 +244,13 @@ impl Room {
 struct Socket {
     out: OutQueue,
     task: JoinHandle<()>,
+    /// Ends (sent or dropped) once the writer has written what was queued.
+    drained: tokio::sync::oneshot::Receiver<()>,
 }
+
+/// How long leaving the room waits for a socket's queued frames (the last may
+/// be the completion or an abort the peer must see) before closing it.
+const SOCKET_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 enum Job {
     Read {
@@ -579,6 +585,7 @@ impl Runner {
 
     fn open_signaling(&mut self, id: u64) {
         let (out, out_rx) = relay::queue();
+        let (drained_tx, drained) = tokio::sync::oneshot::channel();
         let endpoint = self.endpoint.clone();
         let profile = self.profile.clone();
         let poster = self.inbox_poster();
@@ -598,9 +605,13 @@ impl Runner {
             };
             let (sink, mut stream) = ws.split();
             let writer_poster = poster.clone();
-            let writer = tokio::spawn(relay::write_loop(sink, out_rx, async move |token| {
-                writer_poster.post(RoomInput::FrameSent { token }).await;
-            }));
+            let writer = tokio::spawn(async move {
+                relay::write_loop(sink, out_rx, async move |token| {
+                    writer_poster.post(RoomInput::FrameSent { token }).await;
+                })
+                .await;
+                let _ = drained_tx.send(());
+            });
             // Abort the writer with this task, so a closed room keeps nothing running.
             let _writer = AbortOnDrop(writer);
             poster.post(RoomInput::SignalingOpened { socket: id }).await;
@@ -633,7 +644,7 @@ impl Runner {
                 .post(RoomInput::SignalingClosed { socket: id, cause })
                 .await;
         });
-        self.sockets.insert(id, Socket { out, task });
+        self.sockets.insert(id, Socket { out, task, drained });
     }
 
     async fn shutdown(&mut self) {
@@ -643,9 +654,20 @@ impl Runner {
         for c in closing {
             c.await;
         }
-        for (_, s) in self.sockets.drain() {
-            s.task.abort();
-        }
+        // Closing the queue lets each writer finish what is queued, then
+        // close its socket; a writer that cannot is stopped after the bound.
+        let sockets: Vec<_> = self.sockets.drain().map(|(_, s)| s).collect();
+        let waits: Vec<_> = sockets
+            .into_iter()
+            .map(|s| {
+                drop(s.out);
+                async move {
+                    let _ = tokio::time::timeout(SOCKET_FLUSH_TIMEOUT, s.drained).await;
+                    s.task.abort();
+                }
+            })
+            .collect();
+        futures_util::future::join_all(waits).await;
         for (_, (_, task)) in self.timers.drain() {
             if let Some(task) = task {
                 task.abort();

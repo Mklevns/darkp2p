@@ -429,16 +429,18 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * **Sending** (`source.rs`): a file's size and modification time are checked again at its last byte, and a shorter file fails the read. Either way the transfer ends with `ChunkReadFailed` rather than sending a file that is not the one offered.
   * **Folders** (`tar.rs`, decision D-5):
     * `TarSource::scan` lists the folder once without following links, in name order, and lays the archive out. Its exact size is known before the offer, and any byte range is produced on demand (`read_at`), holding one open file at a time.
-    * The format is POSIX ustar, with pax records for paths over 100 bytes and sizes past 8 GiB.
+    * Each file is checked when opened (on Unix, the device and inode listed, so a file swapped for a link is not read) and at its last byte (size and modification time), as single files are.
+    * The format is POSIX ustar, with pax records for paths over 100 bytes or not ASCII (Windows' tar reads a bare ustar name in the console code page) and sizes past 8 GiB. A `\` in a Unix name is written as `_`.
     * Every entry has mtime 0, uid and gid 0, no owner names, and mode 644 or 755: nothing about the sender's machine but names and content.
     * Links and special files are left out, and the CLI says how many. Past 100 000 entries, 64 levels or 4 096-byte paths the folder is refused before the offer.
   * **Unpacking** (`tar::extract`, `receive --extract`):
     * The archive is unpacked into a hidden staging folder, then moved to a free name: its single top folder's name, or the archive's.
     * Only regular files and folders are made, each name through `safe_component` (`safe_file_name` that keeps a leading dot). Nothing is ever created as a link, so nothing can lead out of the staging folder.
+    * Two folders whose safe names are the same (`a?` and `a*`) stay two folders, `a_` and `a_ (2)`.
     * The whole archive is refused, and nothing is left, on any of:
       * an absolute path, a drive letter, a `..` (with `/` or `\\` as separator);
       * a symbolic or hard link, a device or a FIFO, an unknown entry type;
-      * a bad checksum, or a pax or long-name record over 64 KiB;
+      * a bad checksum, or a pax or long-name record over 64 KiB, or a global pax `path` or `size`;
       * more than 100 000 entries, 64 levels or 4 096-byte paths, or more content than the archive's own size.
     * A refused or failed archive is kept, and the CLI says so. An unpacked one is deleted.
   * **Hostile names** (`names.rs`, for files and for each folder entry):

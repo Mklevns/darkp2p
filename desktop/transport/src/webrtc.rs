@@ -34,6 +34,9 @@ pub const DATA_CHANNEL_LABEL: &str = "darkdrop";
 pub const MAX_PENDING_CANDIDATES: usize = 200;
 /// How long a closing connection may take to say goodbye.
 pub const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The part of [`CLOSE_TIMEOUT`] given to writing out queued frames, so the
+/// connection itself is still closed when they cannot be.
+const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What a room needs to run WebRTC: where to bind its UDP sockets.
 #[derive(Debug, Clone)]
@@ -334,7 +337,7 @@ impl Session {
         if result.is_ok()
             && let Some((send, channel)) = writer.as_mut()
         {
-            flush(&mut send.0, channel.as_ref()).await;
+            let _ = tokio::time::timeout(FLUSH_TIMEOUT, flush(&mut send.0, channel.as_ref())).await;
         }
         drop(writer);
         drop(tasks);
@@ -401,7 +404,8 @@ async fn read_loop(pc: u64, channel: Arc<dyn DataChannel>, poster: Poster) {
 /// On a clean close: the frames still queued (the last one may be an abort the
 /// peer must see) are written, and the DataChannel is given time to put them
 /// on the wire before the connection closes. The caller bounds the wait
-/// ([`CLOSE_TIMEOUT`]).
+/// ([`FLUSH_TIMEOUT`]). A channel that cannot report what is outstanding is
+/// closed: nothing more can leave it, so there is nothing to wait for.
 async fn flush(send: &mut JoinHandle<()>, channel: &dyn DataChannel) {
     let _ = send.await;
     while channel.outstanding_bytes().await.unwrap_or(0) > 0 {

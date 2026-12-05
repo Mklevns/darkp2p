@@ -605,6 +605,7 @@ impl<E: RoomEnv> RoomMachine<E> {
 
     pub fn outgoing(&self) -> Option<TransferProgress> {
         self.tx.as_ref().map(|t| TransferProgress {
+            transfer: t.token,
             name: t.name.clone(),
             size: t.size,
             bytes_done: t.size.min(t.window.data_sent().saturating_mul(CHUNK_SIZE)),
@@ -614,6 +615,7 @@ impl<E: RoomEnv> RoomMachine<E> {
 
     pub fn incoming(&self) -> Option<TransferProgress> {
         self.rx.as_ref().map(|r| TransferProgress {
+            transfer: r.token,
             name: r.machine.meta.name.clone(),
             size: r.machine.meta.size,
             bytes_done: r.machine.bytes(),

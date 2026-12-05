@@ -61,9 +61,6 @@ fn clean(name: &str, keep_leading_dot: bool) -> String {
     } else {
         trimmed.to_owned()
     };
-    if is_reserved(&out) {
-        out.insert(0, '_');
-    }
     if out.len() > MAX_NAME_BYTES {
         let (stem, ext) = split_extension(&out);
         let ext = ext.to_owned();
@@ -75,6 +72,10 @@ fn clean(name: &str, keep_leading_dot: bool) -> String {
         let stem = stem[..cut].trim_end_matches(|c: char| c == '.' || c.is_whitespace());
         let stem = if stem.is_empty() { "file" } else { stem };
         out = format!("{stem}{ext}");
+    }
+    // After the cut, which can leave a device name (`CON` and spaces, then more).
+    if is_reserved(&out) {
+        out.insert(0, '_');
     }
     out
 }
@@ -133,12 +134,24 @@ pub fn reserve_file(dir: &Path, name: &str) -> io::Result<PathBuf> {
     Err(io::Error::other("no free file name"))
 }
 
-/// Moves the directory `from` to the first free candidate name in `dir`. A
-/// name in use is skipped; on Linux and macOS a rename can replace only an
-/// empty directory, so nothing with content is ever replaced.
+/// Moves the directory `from` to the first free candidate name in `dir`,
+/// never over anything another process made.
+///
+/// * Linux and macOS: the name is reserved by creating an empty directory
+///   (exclusive, like a file's `create_new`), then `from` replaces that
+///   directory of ours. Should something take its place first, the rename
+///   fails (not empty) or replaces an empty directory only.
+/// * Windows: a rename never replaces a directory, so it is the reservation.
 pub fn move_dir_to_free_name(from: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
     for candidate in candidates(name) {
         let path = dir.join(&candidate);
+        #[cfg(unix)]
+        match fs::create_dir(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        #[cfg(not(unix))]
         if fs::symlink_metadata(&path).is_ok() {
             continue;
         }
@@ -146,7 +159,12 @@ pub fn move_dir_to_free_name(from: &Path, dir: &Path, name: &str) -> io::Result<
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                // The reservation, if it is still ours and empty.
+                #[cfg(unix)]
+                let _ = fs::remove_dir(&path);
+                return Err(e);
+            }
         }
     }
     Err(io::Error::other("no free folder name"))
@@ -211,6 +229,11 @@ mod tests {
         // A cut that lands on a space or dot drops it too.
         let spaced = format!("{} {}.txt", "a".repeat(195), "b".repeat(50));
         assert_eq!(safe_file_name(&spaced), format!("{}.txt", "a".repeat(195)));
+        // A cut that leaves a device name is caught after it.
+        let device = format!("CON{}x", " ".repeat(197));
+        assert_eq!(safe_file_name(&device), "_CON");
+        let device = format!("nul{}x.txt", " ".repeat(200));
+        assert_eq!(safe_file_name(&device), "_nul.txt");
         let dotted = format!("{}..{}", "a".repeat(198), "b".repeat(50));
         assert_eq!(safe_file_name(&dotted), "a".repeat(198));
         let long = format!("{}.tar.gz", "é".repeat(300));
