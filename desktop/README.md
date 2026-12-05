@@ -5,8 +5,9 @@ page and the Android app. It talks to the existing server and peers exactly as
 they do: no backend or wire changes. The plan, its invariants and its phases
 are Track D in [`docs/improvements/PLAN.md`](../docs/improvements/PLAN.md).
 
-**Status: Phase D0, scaffolding.** The crates are empty. `darkp2p --version`
-works; `send` and `receive` arrive in Phase D2.
+**Status: Phase D1.** `protocol` is complete: it passes every group of both
+vector files and the ported Android machine tests. The other crates are still
+empty. `darkp2p --version` works; `send` and `receive` arrive in Phase D2.
 
 ## Crates
 
@@ -64,4 +65,6 @@ Windows.
   * one version of each crypto crate;
   * crates.io as the only source.
 * **Vectors:** `../test/vectors/README.md` documents every group of `v3.json`
-  and `android-v3.json`. Phase D1 makes `protocol` pass all of them.
+  and `android-v3.json`; `protocol/tests/` checks all of them.
+  `protocol/tests/drift.rs` pins both files by SHA-256, so a change to either
+  fails until the pin is updated after the other tests pass against it.

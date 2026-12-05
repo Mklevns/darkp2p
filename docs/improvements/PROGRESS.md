@@ -438,3 +438,35 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - `android/` was not touched.
 - **CI on PR #30 (b7f10c9):** every job passed. That includes `desktop (ubuntu-latest)`, `desktop (windows-latest)` (the first Windows build; this sandbox is Linux), and `gates` (purity gate, its self-test, and `cargo-deny-action`).
 
+## Phase D1: `protocol` crate at parity (Track D)
+
+- **Start gate:** `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS; the purity gate passes with the new crypto dependencies.
+- **Primitives:**
+  - hex and the page's lenient Base64URL (`atob` rules, padded by UTF-16 length);
+  - a JSON parser and printer with `JSON.parse` and `JSON.stringify` semantics (see PLAN D1 "As built" for why not serde_json);
+  - frame codec, HKDF keys and the transfer-key LRU;
+  - control messages;
+  - links and origins;
+  - safety number, relay budget, reconnect backoff and candidate policy;
+  - `RxStateMachine` and `TxWindow`.
+- **Room machine:**
+  - `room::RoomMachine` ports `RoomMachine.kt` handler by handler, with time and randomness injected through `RoomEnv`;
+  - `signaling` ports the server messages;
+  - `room::types` holds the inputs, effects, notices and states.
+- **Bounded state** (RULES): seen IDs 64, ended IDs 16, inbound frames 256 data plus 32 control, chat receipts 8, reflexive addresses 16 per side, candidates 150 per pairing, key cache 8. Each evicts the oldest or refuses the newest, as on Android.
+- **Logging** (RULES): every `Debug` that could carry a room ID, key, token, file name, chat text, SDP, candidate, TURN credential or file bytes prints `***` or a length; three tests check this.
+- **Tests:** 101 in the workspace, all passing:
+  - `vectors.rs` (14): every `v3.json` group but the traces, plus the constants;
+  - `traces.rs` (2): every step and state of the 23 `rxTraces` and 24 `txTraces`;
+  - `android_vectors.rs` (1);
+  - `drift.rs` (2), the SHA-256 pins;
+  - `room_machine.rs` (33), `chat.rs` (11), `sas.rs` (7), `robustness.rs` (8);
+  - 20 unit tests in the crate; 3 `cli` tests.
+- **Checks on the tests:**
+  - Removing the relay charge in `send_frame` fails two machine tests.
+  - A unit test of mine was wrong: it expected `"AQ I="` to decode. The page pads by length before `atob` drops the space, so it fails there too; the test was corrected, not the decoder.
+- **Deferred:** `FileNames` moves to D3 (`storage`); PLAN says why.
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 101/101 PASS, purity gate and self-test PASS, `cargo deny check` PASS.
+  - `android/` was not touched.

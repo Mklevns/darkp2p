@@ -324,6 +324,18 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * `cargo test -p protocol` passes every group of `test/vectors/v3.json` (`links`, `hkdf`, `aad`, `frames`, `framesBad`, `meta`, `rxTraces`, `txTraces`, `relayBudget`, `reconnectDelay`, `candidates`, `transferKeyCache`, `sas`) and `android-v3.json`.
   * A drift test fails if either file changes without the crate being re-run.
   * The machine tests are ported from `RoomMachineTest`, `ChatTest` and `SasTest`.
+* **As built:**
+  * **Dependencies:** `aes-gcm` 0.11 (AES only, with zeroize), `hkdf` 0.13, `sha2` 0.11 and `zeroize` 1.9. No I/O or runtime crate; the purity gate passes.
+  * **JSON:** the crate has its own parser instead of serde_json, because the page's `JSON.parse` semantics decide what is accepted. It follows them: depth capped at 64, a leading BOM dropped, invalid UTF-8 replaced as `TextDecoder` does, a repeated key keeping its first position and last value, lone surrogates replaced, and numbers printed as ECMAScript prints them.
+  * **Files:** `bytes`, `constants`, `json`, `frame` (codec, keys and the transfer-key LRU), `ctrl`, `link`, `sas`, `budget`, `backoff`, `candidates`, `transfers` (`RxStateMachine`, `TxWindow`), `signaling`, and `room/{types,machine}.rs`. There is no separate `keys.rs`: the keys live with the codec, as in `Frames.kt`.
+  * **`FileNames` moved to D3.** Its rules need Unicode general categories, which belong with the code that writes files, so `storage` ports them there. `parse_meta` already makes the page's name decisions (non-text values, separators, the default name) and passes the page's `meta` vectors.
+  * **Room machine:** `room::RoomMachine` is `RoomMachine.kt` with the same fields and handlers, in the same order. Time and randomness come from a `RoomEnv` the host provides. Its constructor refuses a room ID that is not 16 to 64 hex digits. The room key, session nonces, safety-number nonces and stored token are zeroized on drop; the `join` message hands the host a plain copy of the token to send.
+  * **Descriptions:** no `Debug` output shows a room ID, key, nonce, token, file name, chat text, SDP, candidate line, TURN credential or file contents; tests check this.
+  * **Tests** (101 in the workspace):
+    * vector groups in `tests/vectors.rs` and `tests/traces.rs`;
+    * `android-v3.json` in `tests/android_vectors.rs`: every frame opens, re-encrypts to the same bytes with its own IV, and the 70-chunk transfer passes `RxStateMachine`;
+    * the pins in `tests/drift.rs`;
+    * ports of `RoomMachineTest`, `ChatTest`, `SasTest` and `RobustnessTest`, on a port of `RoomHarness` (`tests/harness`).
 
 ### Phase D2: Transport and live interop
 * **Goal:** the CLI joins real rooms with the page and with Android in every privacy mode.
