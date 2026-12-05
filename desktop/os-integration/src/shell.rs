@@ -7,6 +7,11 @@
 //!   the verb shows under "Show more options".
 //! * Linux: a Nautilus script and a Dolphin service menu. The `.deb` and
 //!   `.rpm` install the same entries for every user (Phase D5).
+//!
+//! The installers' entries (D5) are on by default; turning the switch off
+//! hides them for this user only: on Windows a `LegacyDisable` value in the
+//! user's copy of the verb, on Linux a marker file the Nautilus extension
+//! honours and a hidden Dolphin entry under the system one's name.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -81,6 +86,34 @@ pub fn linux_paths(data_home: &Path) -> [PathBuf; 2] {
     ]
 }
 
+/// The packages' system-wide entries, under `root` (`/` outside tests):
+/// a nautilus-python extension and a Dolphin service menu.
+pub fn linux_system_paths(root: &Path) -> [PathBuf; 2] {
+    [
+        root.join("usr/share/nautilus-python/extensions/darkp2p_send.py"),
+        root.join("usr/share/kio/servicemenus").join(DOLPHIN_MENU),
+    ]
+}
+
+/// The user's "off" for the system-wide entries. The Nautilus extension
+/// (desktop/packaging/nautilus/darkp2p_send.py) looks for this file.
+pub fn linux_opt_out(data_home: &Path) -> PathBuf {
+    data_home.join("darkp2p/file-manager-off")
+}
+
+/// A user service menu under the system one's name hides it: this one
+/// offers no action and is marked hidden.
+pub const DOLPHIN_HIDDEN: &str = "[Desktop Entry]\n\
+     Type=Service\n\
+     MimeType=all/allfiles;inode/directory;\n\
+     X-KDE-ServiceTypes=KonqPopupMenu/Plugin\n\
+     Actions=\n\
+     Hidden=true\n";
+
+fn linux_system_installed(root: &Path) -> bool {
+    linux_system_paths(root).iter().any(|p| p.is_file())
+}
+
 /// `$XDG_DATA_HOME` if absolute, else `$HOME/.local/share`.
 pub fn data_home() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
@@ -92,27 +125,42 @@ pub fn data_home() -> Option<PathBuf> {
     home.is_absolute().then(|| home.join(".local/share"))
 }
 
-/// Writes both Linux entries, executable (Dolphin requires it for a service menu).
+/// Writes both Linux entries, executable (Dolphin requires it for a service
+/// menu), and lifts the user's "off" for the system-wide ones.
 pub fn install_linux(data_home: &Path, exe: &Path) -> io::Result<()> {
     let [script, menu] = linux_paths(data_home);
     write_executable(&script, &nautilus_script(exe))?;
-    write_executable(&menu, &dolphin_menu(exe))
+    write_executable(&menu, &dolphin_menu(exe))?;
+    remove_if_there(&linux_opt_out(data_home))
 }
 
-/// Removes them; what is already gone is fine.
-pub fn uninstall_linux(data_home: &Path) -> io::Result<()> {
+/// Removes them; what is already gone is fine. When a package put entries
+/// under `system_root`, they are hidden for this user too.
+pub fn uninstall_linux(data_home: &Path, system_root: &Path) -> io::Result<()> {
     for path in linux_paths(data_home) {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        remove_if_there(&path)?;
+    }
+    if linux_system_installed(system_root) {
+        let [_, menu] = linux_paths(data_home);
+        write_executable(&menu, DOLPHIN_HIDDEN)?;
+        write_executable(&linux_opt_out(data_home), "")?;
     }
     Ok(())
 }
 
-pub fn installed_linux(data_home: &Path) -> bool {
+/// On when the user's own entries are there, or when a package's are and
+/// the user has not turned them off.
+pub fn installed_linux(data_home: &Path, system_root: &Path) -> bool {
     linux_paths(data_home).iter().all(|p| p.is_file())
+        || (linux_system_installed(system_root) && !linux_opt_out(data_home).exists())
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn write_executable(path: &Path, content: &str) -> io::Result<()> {
@@ -139,7 +187,7 @@ pub const WINDOWS_CLASSES: [&str; 2] = ["*", "Directory"];
 mod windows {
     use super::*;
     use winreg::RegKey;
-    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
     fn send_to() -> io::Result<PathBuf> {
         let appdata = std::env::var_os("APPDATA")
@@ -152,12 +200,20 @@ mod windows {
         format!(r"Software\Classes\{class}\shell\{VERB}")
     }
 
+    /// The value that hides a verb, here the installer's HKLM one.
+    const HIDE: &str = "LegacyDisable";
+
     pub fn install(exe: &Path) -> io::Result<()> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         for class in WINDOWS_CLASSES {
             let (verb, _) = hkcu.create_subkey(verb_key(class))?;
             verb.set_value("", &LABEL)?;
             verb.set_value("Icon", &format!("\"{}\",0", exe.display()))?;
+            match verb.delete_value(HIDE) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
             let (command, _) = verb.create_subkey("command")?;
             command.set_value("", &windows_command(exe))?;
         }
@@ -167,13 +223,20 @@ mod windows {
         link.create_lnk(send_to()?).map_err(io::Error::other)
     }
 
+    /// Removes the user's verbs and Send To shortcut. A verb the MSI put in
+    /// HKLM is hidden for this user with an HKCU key holding only `HIDE`.
     pub fn uninstall() -> io::Result<()> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         for class in WINDOWS_CLASSES {
             match hkcu.delete_subkey_all(verb_key(class)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
+            }
+            if hklm.open_subkey(verb_key(class)).is_ok() {
+                let (verb, _) = hkcu.create_subkey(verb_key(class))?;
+                verb.set_value(HIDE, &"")?;
             }
         }
         match std::fs::remove_file(send_to()?) {
@@ -183,12 +246,18 @@ mod windows {
         }
     }
 
+    /// On when every verb shows: the user's own (from Settings or the
+    /// per-user NSIS installer) or the MSI's, and not hidden for this user.
+    /// The Send To shortcut is extra: the installers do not add it.
     pub fn installed() -> bool {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        WINDOWS_CLASSES
-            .iter()
-            .all(|class| hkcu.open_subkey(verb_key(class)).is_ok())
-            && send_to().is_ok_and(|p| p.is_file())
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        WINDOWS_CLASSES.iter().all(|class| {
+            let user = hkcu.open_subkey(verb_key(class)).ok();
+            let hidden = user.as_ref().is_some_and(|k| k.get_raw_value(HIDE).is_ok());
+            let own = user.is_some_and(|k| k.open_subkey("command").is_ok());
+            !hidden && (own || hklm.open_subkey(verb_key(class)).is_ok())
+        })
     }
 }
 
@@ -204,14 +273,14 @@ pub fn uninstall() -> io::Result<()> {
     #[cfg(windows)]
     return windows::uninstall();
     #[cfg(not(windows))]
-    uninstall_linux(&data_home().ok_or_else(no_home)?)
+    uninstall_linux(&data_home().ok_or_else(no_home)?, Path::new("/"))
 }
 
 pub fn installed() -> bool {
     #[cfg(windows)]
     return windows::installed();
     #[cfg(not(windows))]
-    data_home().is_some_and(|d| installed_linux(&d))
+    data_home().is_some_and(|d| installed_linux(&d, Path::new("/")))
 }
 
 #[cfg(not(windows))]
@@ -256,10 +325,11 @@ mod tests {
     fn linux_entries_install_and_go() {
         let base = std::env::temp_dir().join(format!("darkp2p-shell-{}", std::process::id()));
         let exe = Path::new("/usr/bin/darkp2p-app");
-        assert!(!installed_linux(&base));
+        let no_system = base.join("no-system");
+        assert!(!installed_linux(&base, &no_system));
         install_linux(&base, exe).unwrap();
         install_linux(&base, exe).unwrap();
-        assert!(installed_linux(&base));
+        assert!(installed_linux(&base, &no_system));
         let [script, menu] = linux_paths(&base);
         assert_eq!(
             std::fs::read_to_string(&script).unwrap(),
@@ -272,10 +342,37 @@ mod tests {
             let mode = std::fs::metadata(&script).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o755);
         }
-        uninstall_linux(&base).unwrap();
-        uninstall_linux(&base).unwrap();
-        assert!(!installed_linux(&base));
+        uninstall_linux(&base, &no_system).unwrap();
+        uninstall_linux(&base, &no_system).unwrap();
+        assert!(!installed_linux(&base, &no_system));
         assert!(!script.exists() && !menu.exists());
+        assert!(!linux_opt_out(&base).exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn the_switch_hides_and_restores_the_packages_entries() {
+        let base = std::env::temp_dir().join(format!("darkp2p-shell-sys-{}", std::process::id()));
+        let data = base.join("data");
+        let system = base.join("root");
+        let exe = Path::new("/usr/bin/darkp2p-app");
+        for p in linux_system_paths(&system) {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+        }
+        // A package's entries are on until the user turns them off.
+        assert!(installed_linux(&data, &system));
+        uninstall_linux(&data, &system).unwrap();
+        assert!(!installed_linux(&data, &system));
+        assert!(linux_opt_out(&data).is_file());
+        let [script, menu] = linux_paths(&data);
+        assert!(!script.exists());
+        assert_eq!(std::fs::read_to_string(&menu).unwrap(), DOLPHIN_HIDDEN);
+        // On again: the user's own entries, and the marker gone.
+        install_linux(&data, exe).unwrap();
+        assert!(installed_linux(&data, &system));
+        assert!(!linux_opt_out(&data).exists());
+        assert_eq!(std::fs::read_to_string(&menu).unwrap(), dolphin_menu(exe));
         std::fs::remove_dir_all(base).unwrap();
     }
 }

@@ -2,9 +2,10 @@
 <!--
   "Send with darkp2p" in Explorer for every user, added by the MSI (Phase D5).
   The same verb, label and command as the app's own Settings switch
-  (desktop/os-integration/src/shell.rs). A user's HKCU copy, from Settings,
-  takes precedence over this one, so the entry never shows twice. Removed
-  with the product.
+  (desktop/os-integration/src/shell.rs), so it never shows twice: the user's
+  HKCU copy merges over this one. Turning the switch off writes a
+  LegacyDisable value there, which hides this verb for that user only.
+  Removed with the product.
 -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Fragment>

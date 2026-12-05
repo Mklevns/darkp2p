@@ -2,9 +2,10 @@
 # .deb and .rpm (Phase D5). Nautilus loads it when nautilus-python is
 # installed (python3-nautilus on Debian and Ubuntu, nautilus-python on Fedora).
 #
-# A user who turned on the entry in darkp2p's Settings already has it as a
-# Nautilus script with the same label: then this extension adds nothing, so
-# the entry never shows twice.
+# It follows the "Send with darkp2p" switch in darkp2p's Settings
+# (desktop/os-integration/src/shell.rs): switched on, the user has the same
+# entry as a Nautilus script, so this adds nothing and it never shows twice;
+# switched off, the user's darkp2p/file-manager-off marker hides it.
 import os
 
 from gi.repository import Gio, GObject, Nautilus
@@ -13,11 +14,18 @@ APP = "/usr/bin/darkp2p-app"
 LABEL = "Send with darkp2p"
 
 
-def _user_script():
+def _data_home():
     data = os.environ.get("XDG_DATA_HOME", "")
     if not os.path.isabs(data):
         data = os.path.join(os.path.expanduser("~"), ".local", "share")
-    return os.path.join(data, "nautilus", "scripts", LABEL)
+    return data
+
+
+def _hidden():
+    data = _data_home()
+    return os.path.exists(os.path.join(data, "nautilus", "scripts", LABEL)) or os.path.exists(
+        os.path.join(data, "darkp2p", "file-manager-off")
+    )
 
 
 class Darkp2pSend(GObject.GObject, Nautilus.MenuProvider):
@@ -28,7 +36,7 @@ class Darkp2pSend(GObject.GObject, Nautilus.MenuProvider):
 
     def get_file_items(self, *args):
         files = args[-1]
-        if os.path.exists(_user_script()):
+        if _hidden():
             return []
         paths = [f.get_location().get_path() for f in files]
         if not paths or any(p is None for p in paths):
