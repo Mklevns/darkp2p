@@ -105,7 +105,7 @@ services:
     # "Digest:" line (the manifest list, not a per-platform one) from:
     #   docker buildx imagetools inspect coturn/coturn:<tag>
     # and re-check flags with: docker run --rm coturn/coturn:<tag> --help
-    image: coturn/coturn:4.6.3-r3-alpine@sha256:e2bca2f79a4269d7240de5872ab60a9305013ad37296d2acf14f9510874346be
+    image: coturn/coturn:4.7.0-r3-alpine@sha256:70203ddfaacb18e68fa12566539bb0cc6fec1aaf0057ad67184491afc3c27473
     container_name: darkp2p-coturn
     restart: unless-stopped
     network_mode: host
