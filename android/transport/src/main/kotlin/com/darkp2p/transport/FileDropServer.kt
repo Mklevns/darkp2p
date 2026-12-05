@@ -54,6 +54,12 @@ public class FileDropServer(
         public fun onDelivered()
     }
 
+    // Checked before anything is opened: a refused server must leave no socket behind.
+    init {
+        require(headDeadlineMs > 0) { "the head deadline must be positive" }
+        require(token.length >= MIN_TOKEN_LENGTH && token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) { "the token must be long and URL-safe" }
+    }
+
     // 127.0.0.1 by its bytes: the onion service forwards there, and on Android
     // "the loopback address" is the IPv6 one, where nothing would be listening.
     private val socket = ServerSocket(0, BACKLOG, InetAddress.getByAddress(LOOPBACK_V4))
@@ -72,11 +78,6 @@ public class FileDropServer(
     /** The loopback port to forward the onion service to. */
     public val port: Int get() = socket.localPort
 
-    init {
-        require(headDeadlineMs > 0) { "the head deadline must be positive" }
-        require(token.length >= MIN_TOKEN_LENGTH && token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) { "the token must be long and URL-safe" }
-    }
-
     public fun start() {
         Thread({
             while (!closed.get()) {
@@ -85,8 +86,10 @@ public class FileDropServer(
                 } catch (e: IOException) {
                     break
                 }
+                // The head deadline runs from here: time spent waiting in the queue counts.
+                val headDeadline = System.nanoTime() + headDeadlineMs * 1_000_000L
                 try {
-                    workers.execute { client.use(::serve) }
+                    workers.execute { client.use { serve(it, headDeadline) } }
                 } catch (e: RejectedExecutionException) {
                     // Every worker busy and the queue full (or closing): no room for this one.
                     client.close()
@@ -105,11 +108,11 @@ public class FileDropServer(
         workers.shutdownNow()
     }
 
-    private fun serve(client: Socket) {
+    private fun serve(client: Socket, headDeadline: Long) {
         try {
             client.soTimeout = IO_TIMEOUT_MS
             val out = client.getOutputStream()
-            val request = readRequestLine(client, BufferedInputStream(client.getInputStream())) ?: return respond(out, 400, "Bad Request", head = false)
+            val request = readRequestLine(client, BufferedInputStream(client.getInputStream()), headDeadline) ?: return respond(out, 400, "Bad Request", head = false)
             client.soTimeout = IO_TIMEOUT_MS
             val (method, target) = request
             val head = method == "HEAD"
@@ -135,19 +138,19 @@ public class FileDropServer(
 
     // Only the request line matters. The rest of the head is read and dropped, within a
     // limit of size and of time: the whole head must come within HEAD_DEADLINE_MS.
-    private fun readRequestLine(client: Socket, input: InputStream): Pair<String, String>? {
+    private fun readRequestLine(client: Socket, input: InputStream, deadline: Long): Pair<String, String>? {
         val head = StringBuilder()
         var matched = 0
-        val deadline = System.nanoTime() + headDeadlineMs * 1_000_000L
         while (matched < 4) {
             if (head.length >= MAX_HEAD_BYTES) return null
             val left = (deadline - System.nanoTime()) / 1_000_000L
             if (left <= 0) return null
-            client.soTimeout = left.toInt().coerceIn(1, IO_TIMEOUT_MS)
+            client.soTimeout = left.coerceIn(1L, IO_TIMEOUT_MS.toLong()).toInt()
             val b = try {
                 input.read()
             } catch (e: SocketTimeoutException) {
-                return null
+                // One read waits at most IO_TIMEOUT_MS: only the deadline itself ends the head.
+                continue
             }
             if (b == -1) return null
             head.append(b.toChar())
@@ -206,13 +209,14 @@ public class FileDropServer(
             file.open()
         } catch (e: IOException) {
             null
-        } catch (e: SecurityException) {
+        } catch (e: RuntimeException) {
+            // SecurityException (a revoked grant) above all, or whatever else a provider throws.
             null
         } ?: return respond(out, 500, "Internal Server Error", head = false)
-        writeFileHead(out)
         var sent = 0L
         var reported = 0L
         opened.use { source ->
+            writeFileHead(out)
             val buffer = ByteArray(CHUNK_BYTES)
             while (sent < file.size) {
                 val n = source.read(buffer, 0, minOf(buffer.size.toLong(), file.size - sent).toInt())

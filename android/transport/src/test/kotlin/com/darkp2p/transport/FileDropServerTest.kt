@@ -329,21 +329,30 @@ class FileDropServerTest {
 
     @Test
     fun `connections beyond the workers and the queue are closed at once`() {
-        val d = drop("a.txt", byteArrayOf(1), headDeadlineMs = 3_000)
+        val d = drop("a.txt", byteArrayOf(1), headDeadlineMs = 5_000)
         d.server.use { server ->
             // Four busy workers and a full queue: twelve connections that say nothing.
-            val idle = List(12) { connect(server.port) }
+            val idle = ArrayList<Socket>()
+            repeat(12) { idle += connect(server.port) }
             try {
-                Thread.sleep(300)
-                connect(server.port).use { extra ->
-                    extra.soTimeout = 1_500
-                    val n = try {
-                        extra.getInputStream().read()
+                // The next one is closed at once, without a reply. The accept loop may not
+                // have taken all twelve yet: an extra that it still serves just waits, so try
+                // more until one is closed, well before the head deadline frees anything.
+                val until = System.nanoTime() + 3_000_000_000L
+                var refused = false
+                while (!refused && System.nanoTime() < until) {
+                    val extra = connect(server.port)
+                    extra.soTimeout = 200
+                    refused = try {
+                        extra.getInputStream().read() == -1
+                    } catch (e: java.net.SocketTimeoutException) {
+                        false // taken into the queue: keep it open, it fills a place
                     } catch (e: java.net.SocketException) {
-                        -1 // reset: closed as well
+                        true // reset: closed as well
                     }
-                    assertEquals(-1, n)
+                    if (refused) extra.close() else idle += extra
                 }
+                assertTrue(refused, "no connection was refused")
             } finally {
                 idle.forEach { it.close() }
             }
