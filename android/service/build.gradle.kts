@@ -62,5 +62,8 @@ tasks.withType<Test>().configureEach {
     systemProperty("darkp2p.repo", repo.asFile.absolutePath)
     inputs.files(repo.file("server.js"), repo.file("public/index.html"), repo.file("test/interop/peer.mjs"), repo.file("test/helpers/page.mjs"))
         .withPropertyName("webClient").withPathSensitivity(PathSensitivity.NONE)
-    testLogging { events("failed") }
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
 }

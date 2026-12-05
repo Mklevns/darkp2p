@@ -606,6 +606,14 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Manual QA** (`docs/improvements/D4-QA.md`): **not run**. It needs Windows 11, Windows 10, Ubuntu 24.04 GNOME Wayland and Fedora or KDE X11 desktops, which this environment does not have.
 - **Not covered:** the CLI ↔ Android run (no SDK, as in D2 and D3); the WebView2 bootstrapper (D5).
 
+## Phase 7.A: Comparison page
+
+- **Done 2026-12-05.** All 15 "Not verified" cells in `public/compare.html` now carry facts from each project's own site or repository, read on 2026-12-05: wormhole.app (home page, `/faq`, `/security`, `/roadmap`), toffeeshare.com (home page, `/faq`), FilePizza's README, and PairDrop's `docs/faq.md` and `docs/host-your-own.md`. Both columns stay; none was removed.
+- The VERIFY comments and the unused `.unk` style are gone. The cells name their source page in text instead of linking it, because `test/static.test.mjs` rejects external URLs on content pages unless they are on its `ALLOWED_EXTERNAL` list. The sitemap `lastmod` for `/compare` moves to 2026-12-05.
+- Tor Browser cells for FilePizza and ToffeeShare say "Not documented": neither project addresses Tor, and both send over WebRTC, which Tor Browser lacks (`/tor#webrtc`). The note under the table says that reasoning is ours.
+- The stale branch `claude/upbeat-ptolemy-0imqt2` (9edec17) was not merged: it replaced the cells with "Check their docs" labels rather than facts. Its README and PROGRESS edits (relay caps, server-visible metadata) are outside 7.A and are left for their own change.
+- **Gate:** `node --test test/static.test.mjs` 15/15, `npm run check`.
+
 ## Security audit #2 and #15 (Android): onion drop server
 
 - **Done 2026-12-05.** From a third-party audit of `FileDropServer` (the onion file drop). Only someone with the drop link (onion address and token) can reach it, so these are Medium, not High.
