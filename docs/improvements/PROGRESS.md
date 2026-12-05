@@ -531,9 +531,19 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
     - The free-space and direct tests then passed 3 runs of 3, and the whole file passed (below).
   - **Long paths:** a unit test unpacks and re-reads a path of over 400 characters. On the Windows CI job that goes through the canonicalized `\\?\` destination.
   - **Not covered:** the CLI ↔ Android run (no SDK here, as in D2).
+- **PR #39 merged before D3 was pushed.** The branch was restarted from `main` and D3 applied on top. It sits on Copilot's bounded DataChannel handoff (PR #40): extra channels are closed, and the one used is flushed before closing.
+- **Copilot's second review of #39** (on f9eb4bd), checked against the code:
+  - **Fixed by D3 itself:** the part file's cleanup on drop, removing the reserved name when the rename fails, and the derived `Debug` on the old `Part`.
+  - **AES key schedule not wiped** (confirmed: `aes` 0.8.4 was built without `zeroize`). `protocol` now enables `aes/zeroize`. A test requires `Aes256: ZeroizeOnDrop`, and it does not build without the feature.
+  - **Truncated names could end in a space or dot:** they are trimmed again after the cut, with two tests.
+  - **`CliIo` derived `Debug`, with the destination path:** it now has its own `Debug`, with counts and redacted parts only, and a test.
+  - **A WebRTC connection that failed to start was not closed:** it is now.
+  - **Hide my IP changed during a transfer ended the CLI** (`SendInterrupted` and `ReceiveInterrupted` were fatal). An interrupted send is now offered again on the new connection, as after a Tor rejoin, and an interrupted receive keeps waiting. Aborts and declines still end the CLI.
+    - New interop test, both ways: Hide my IP is turned on mid-file, and the file arrives over the relay with the same hash.
+    - Against the CLI without the change, the test did not pass (the harness stopped it at its time limit).
 - **End gate:**
   - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
-  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 142/142 PASS (storage 21), purity gate and self-test PASS, `cargo deny check` PASS.
-  - `test/interop/desktop.mjs` (debug CLI, `DARKP2P_REQUIRE_TMPFS=1`): 16/16 PASS in two full runs, 3 of them new.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 144/144 PASS (storage 21), purity gate and self-test PASS, `cargo deny check` PASS.
+  - `test/interop/desktop.mjs` (debug CLI, `DARKP2P_REQUIRE_TMPFS=1`): 16/16 PASS in two full runs before the review fixes, and 17/17 after them (4 new in D3).
   - `DARKP2P_BIG_MB=4096` with the release CLI: PASS.
   - `android/` was not touched.

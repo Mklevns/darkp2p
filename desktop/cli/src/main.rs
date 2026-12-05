@@ -294,6 +294,16 @@ struct Outbox {
     in_flight: bool,
 }
 
+impl Outbox {
+    /// The file on its way did not arrive: it goes again next.
+    fn requeue(&mut self) {
+        if self.in_flight {
+            self.in_flight = false;
+            self.next -= 1;
+        }
+    }
+}
+
 /// What survives a rejoin.
 #[derive(Debug)]
 struct Progress {
@@ -382,10 +392,7 @@ async fn run(command: Command, options: Options) -> Result<(), String> {
             End::Done(result) => return result,
             End::Rejoin => {
                 // A file that was on its way is offered again on the new connection.
-                if progress.outbox.in_flight {
-                    progress.outbox.in_flight = false;
-                    progress.outbox.next -= 1;
-                }
+                progress.outbox.requeue();
                 eprintln!(
                     "darkp2p: rejoining {}",
                     if tor { "through Tor" } else { "without Tor" }
@@ -477,19 +484,21 @@ async fn drive(
                             return done(Ok(()));
                         }
                     }
+                    // The connection under the transfer was replaced (Hide my IP
+                    // changed, the peer reconnected): offer the file again.
+                    Notice::SendInterrupted => outbox.requeue(),
                     n @ (Notice::NotSentDeclined
                     | Notice::NotSentPeerBusy
                     | Notice::NotSentTooLargeForPeer
                     | Notice::SendAborted
-                    | Notice::SendInterrupted
                     | Notice::SendCancelled
                     | Notice::ReceiverAborted
                     | Notice::SentUnconfirmed
                     | Notice::DoesNotFitRelay
                     | Notice::FileTooLarge) => return done(Err(format!("not sent: {n:?}"))),
-                    n @ (Notice::ReceiveAborted
-                    | Notice::ReceiveInterrupted
-                    | Notice::SenderAborted)
+                    // Likewise: the sender may offer it again, so keep waiting.
+                    Notice::ReceiveInterrupted => {}
+                    n @ (Notice::ReceiveAborted | Notice::SenderAborted)
                         if command == Command::Receive =>
                     {
                         return done(Err(format!("not received: {n:?}")));
@@ -680,6 +689,19 @@ mod tests {
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_interrupted_file_is_offered_again() {
+        let mut outbox = Outbox {
+            files: vec![PathBuf::from("a"), PathBuf::from("b")],
+            next: 1,
+            in_flight: true,
+        };
+        outbox.requeue();
+        assert_eq!((outbox.next, outbox.in_flight), (0, false));
+        outbox.requeue(); // nothing on its way: no change
+        assert_eq!(outbox.next, 0);
     }
 
     #[test]

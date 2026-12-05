@@ -9,13 +9,23 @@ use storage::sink::{PartFile, Saved};
 use storage::source::Source;
 use transport::TransferIo;
 
-#[derive(Debug)]
 pub struct CliIo {
     outgoing: Option<Source>,
     incoming: Option<PartFile>,
     dir: PathBuf,
     /// The files received so far (`receive` reports how many).
     pub saved: Vec<Saved>,
+}
+
+// No paths: the destination and the saved files' paths hold names.
+impl std::fmt::Debug for CliIo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CliIo")
+            .field("outgoing", &self.outgoing)
+            .field("incoming", &self.incoming)
+            .field("saved", &self.saved.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl CliIo {
@@ -108,6 +118,11 @@ mod tests {
         io.discard(2).unwrap();
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         assert!(io.commit(3).is_err());
+        let shown = format!("{io:?}");
+        assert!(
+            !shown.contains("a.txt") && !shown.contains("darkp2p-"),
+            "{shown}"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

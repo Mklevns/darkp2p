@@ -862,6 +862,73 @@ test('free space: a file that cannot fit is declined with size; a disk that fill
   }
 });
 
+test('Hide my IP turned on during a transfer: the file goes again over the relay and arrives, both ways', { timeout: 420_000 }, async () => {
+  const src = join(mkdtempSync(join(WORK, 'hide-')), 'moving.bin');
+  const hash = await bigFile(src, 40 * 1024 * 1024);
+  const relayAfter = async (proc, before) => {
+    for (const end = Date.now() + 90_000; !/^transport relay$/m.test(proc.out.slice(before)); ) {
+      assert.ok(Date.now() < end, `no relay after hide-ip on\n${proc.out}\n${proc.err}`);
+      await new Promise((res) => setTimeout(res, 50));
+    }
+  };
+
+  // CLI -> page: the CLI offers the file again on the new connection.
+  const r = await room();
+  try {
+    const page = await r.page();
+    const seen = (await safetyLines(page)).length;
+    const downloads = (await page.state()).downloads;
+    const tx = cli(['send', r.link, src, '--timeout', '300', '--control'], { input: true });
+    await tx.waitOut(/^transport direct$/m, 60_000);
+    await nextSafety(page, seen);
+    await page.click('Accept', 30_000);
+    await page.waitForLog(/Receiving: moving\.bin/, 30_000);
+    const before = tx.out.length;
+    tx.proc.stdin.write('hide-ip on\n');
+    await relayAfter(tx, before);
+    await page.click('Accept', 60_000);
+    const got = await page.downloadPath(downloads, 240_000);
+    tx.proc.stdin.end();
+    await tx.done();
+    assert.match(tx.err, /SendInterrupted/, 'the first attempt was cut by the change');
+    assert.match(tx.out, /^sent 1\/1$/m);
+    assert.equal(await hashFile(got), hash);
+  } finally {
+    await r.close();
+  }
+
+  // page -> CLI: the CLI keeps waiting, and the page's second offer arrives.
+  const r2 = await room();
+  try {
+    const page = await r2.page();
+    const inDir = mkdtempSync(join(WORK, 'hide-in-'));
+    const seen = (await safetyLines(page)).length;
+    const rx = cli(['receive', r2.link, '--dir', inDir, '--timeout', '300', '--control'], { input: true });
+    await rx.waitOut(/^transport direct$/m, 60_000);
+    await nextSafety(page, seen);
+    await page.sendPath(src);
+    for (const end = Date.now() + 30_000; !readdirSync(inDir).some((n) => n.endsWith('.part')); ) {
+      assert.ok(Date.now() < end, 'no part file appeared');
+      await new Promise((res) => setTimeout(res, 10));
+    }
+    const before = rx.out.length;
+    rx.proc.stdin.write('hide-ip on\n');
+    await relayAfter(rx, before);
+    for (const end = Date.now() + 60_000; !(await page.state()).dropEnabled; ) {
+      assert.ok(Date.now() < end, 'the page never re-enabled sending');
+      await new Promise((res) => setTimeout(res, 100));
+    }
+    await page.sendPath(src);
+    rx.proc.stdin.end();
+    await rx.done();
+    assert.match(rx.err, /ReceiveInterrupted/, 'the first attempt was cut by the change');
+    assert.deepEqual(readdirSync(inDir), ['moving.bin']);
+    assert.equal(await hashFile(join(inDir, 'moving.bin')), hash);
+  } finally {
+    await r2.close();
+  }
+});
+
 test('the frame parser reads masked client frames', () => {
   const payload = Buffer.from('{"type":"join"}');
   const key = randomBytes(4);

@@ -250,24 +250,33 @@ impl Session {
             .map_err(drop)?;
 
         if self.initiator {
-            let channel = pc
-                .create_data_channel(
-                    DATA_CHANNEL_LABEL,
-                    Some(RTCDataChannelInit {
-                        ordered: true,
-                        ..Default::default()
-                    }),
-                )
-                .await
-                .map_err(drop)?;
-            if let Err(error) = channels_tx.try_send(channel) {
-                let _ = error.into_inner().close().await;
+            let started: Result<(), Failure> = async {
+                let channel = pc
+                    .create_data_channel(
+                        DATA_CHANNEL_LABEL,
+                        Some(RTCDataChannelInit {
+                            ordered: true,
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                    .map_err(drop)?;
+                if let Err(error) = channels_tx.try_send(channel) {
+                    let _ = error.into_inner().close().await;
+                }
+                let offer = pc.create_offer(None).await.map_err(drop)?;
+                pc.set_local_description(offer.clone())
+                    .await
+                    .map_err(drop)?;
+                self.post_sdp(SdpKind::Offer, offer.sdp).await;
+                Ok(())
             }
-            let offer = pc.create_offer(None).await.map_err(drop)?;
-            pc.set_local_description(offer.clone())
-                .await
-                .map_err(drop)?;
-            self.post_sdp(SdpKind::Offer, offer.sdp).await;
+            .await;
+            // A connection that failed to start is closed all the same.
+            if started.is_err() {
+                let _ = pc.close().await;
+                return started;
+            }
         }
 
         let mut frames = Some(frames);

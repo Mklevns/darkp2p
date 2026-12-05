@@ -71,7 +71,10 @@ fn clean(name: &str, keep_leading_dot: bool) -> String {
         while !stem.is_char_boundary(cut) {
             cut -= 1;
         }
-        out = format!("{}{ext}", &stem[..cut]);
+        // The cut may end on a space or dot, which Windows would drop.
+        let stem = stem[..cut].trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+        let stem = if stem.is_empty() { "file" } else { stem };
+        out = format!("{stem}{ext}");
     }
     out
 }
@@ -205,6 +208,11 @@ mod tests {
         ] {
             assert_eq!(safe_file_name(raw), want, "{raw:?}");
         }
+        // A cut that lands on a space or dot drops it too.
+        let spaced = format!("{} {}.txt", "a".repeat(195), "b".repeat(50));
+        assert_eq!(safe_file_name(&spaced), format!("{}.txt", "a".repeat(195)));
+        let dotted = format!("{}..{}", "a".repeat(198), "b".repeat(50));
+        assert_eq!(safe_file_name(&dotted), "a".repeat(198));
         let long = format!("{}.tar.gz", "é".repeat(300));
         let safe = safe_file_name(&long);
         assert!(
