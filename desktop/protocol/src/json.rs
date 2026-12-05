@@ -17,7 +17,7 @@ pub const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// Nesting deeper than this is refused.
 pub const MAX_DEPTH: usize = 64;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum JsonValue {
     Null,
     Bool(bool),
@@ -28,9 +28,29 @@ pub enum JsonValue {
 }
 
 /// An object in field order, without repeated keys.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, PartialEq, Default)]
 pub struct JsonObject {
     fields: Vec<(String, JsonValue)>,
+}
+
+// Parsed JSON carries file names, SDP and chat text: only its shape.
+impl std::fmt::Debug for JsonValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JsonValue::Null => f.write_str("Null"),
+            JsonValue::Bool(_) => f.write_str("Bool(***)"),
+            JsonValue::Num(_) => f.write_str("Num(***)"),
+            JsonValue::Str(s) => write!(f, "Str({} bytes)", s.len()),
+            JsonValue::Arr(a) => write!(f, "Arr({} items)", a.len()),
+            JsonValue::Obj(o) => o.fmt(f),
+        }
+    }
+}
+
+impl std::fmt::Debug for JsonObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Obj({} fields)", self.fields.len())
+    }
 }
 
 impl JsonObject {
@@ -143,6 +163,66 @@ impl JsonValue {
     }
 }
 
+/// Shortest round-trip digits and the exponent of the first one, for a finite
+/// positive double. Where two candidates are equally close to the exact value,
+/// ECMAScript takes the even one; Rust's `{:e}` may take the other.
+fn shortest_digits(x: f64) -> (String, i64) {
+    let split = |sci: &str| -> (String, i64) {
+        let (mantissa, exp) = sci.split_once('e').unwrap_or((sci, "0"));
+        let digits = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+        (digits, exp.parse().unwrap_or(0))
+    };
+    let (digits, e) = split(&format!("{x:e}"));
+    // A tie needs the exact value to end in a 5 one place past the shortest
+    // digits; one more correctly rounded digit shows the candidates cheaply.
+    let (longer, longer_e) = split(&format!("{:.*e}", digits.len(), x));
+    if longer_e != e || !longer.ends_with('5') {
+        return (digits, e);
+    }
+    // 1100 places hold every double exactly (the longest needs 767).
+    let (exact, exact_e) = split(&format!("{x:.1100e}"));
+    let k = digits.len();
+    if exact_e != e || !exact[k..].starts_with('5') || exact[k + 1..].bytes().any(|b| b != b'0') {
+        return (digits, e);
+    }
+    let low = exact[..k].to_owned();
+    let Some((high, high_e)) = increment(&low, e) else {
+        return (digits, e);
+    };
+    let even = |d: &str| {
+        d.bytes()
+            .last()
+            .is_some_and(|b| (b - b'0').is_multiple_of(2))
+    };
+    let (pick, pick_e) = if even(&low) { (low, e) } else { (high, high_e) };
+    let pick = pick.trim_end_matches('0').to_owned();
+    if pick.is_empty() {
+        return (digits, e);
+    }
+    let back = format!("{}.{}e{pick_e}", &pick[..1], &pick[1..]).parse::<f64>();
+    if back == Ok(x) {
+        (pick, pick_e)
+    } else {
+        (digits, e)
+    }
+}
+
+/// `digits` plus one in its last place; a carry out of the first digit raises the exponent.
+fn increment(digits: &str, e: i64) -> Option<(String, i64)> {
+    let mut bytes = digits.as_bytes().to_vec();
+    for b in bytes.iter_mut().rev() {
+        if *b == b'9' {
+            *b = b'0';
+        } else {
+            *b += 1;
+            return Some((String::from_utf8(bytes).ok()?, e));
+        }
+    }
+    bytes.insert(0, b'1');
+    bytes.pop();
+    Some((String::from_utf8(bytes).ok()?, e + 1))
+}
+
 /// `Number.prototype.toString()` for a finite or non-finite double.
 pub fn js_number_to_string(n: f64) -> String {
     if n.is_nan() {
@@ -160,11 +240,8 @@ pub fn js_number_to_string(n: f64) -> String {
     }
     let sign = if n < 0.0 { "-" } else { "" };
     // Shortest round-trip digits and exponent, as ECMAScript's Number::toString.
-    let sci = format!("{:e}", n.abs());
-    let (mantissa, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    let (digits, e) = shortest_digits(n.abs());
     let k = digits.len() as i64;
-    let e: i64 = exp.parse().unwrap_or(0);
     let point = e + 1; // ECMAScript's n: the decimal point sits after this many digits
     let body = if k <= point && point <= 21 {
         format!("{digits}{}", "0".repeat((point - k) as usize))
@@ -639,6 +716,10 @@ mod tests {
             (1.25e-7, "1.25e-7"),
             (123456.789, "123456.789"),
             (9007199254740993.0, "9007199254740992"),
+            // Ties between two shortest candidates go to the even digit, as in V8.
+            (2f64.powi(-25), "2.9802322387695312e-8"),
+            (f64::from_bits(0xc31ea8d22770c7b1), "-2157467464905196.2"),
+            (f64::from_bits(0xc31f13665f552f8d), "-2186763671260131.2"),
         ] {
             assert_eq!(js_number_to_string(n), s, "{n}");
         }
@@ -657,5 +738,16 @@ mod tests {
         );
         assert_eq!(JsonValue::Num(1.5).as_safe_integer(), None);
         assert_eq!(str("3").as_safe_integer(), None);
+    }
+
+    #[test]
+    fn debug_shows_shape_not_content() {
+        let v = parse(r#"{"name":"secret.pdf","n":[1,2]}"#).unwrap();
+        let shown = format!("{v:?}");
+        assert_eq!(shown, "Obj(2 fields)");
+        assert_eq!(
+            format!("{:?}", JsonValue::Str("secret".into())),
+            "Str(6 bytes)"
+        );
     }
 }

@@ -268,7 +268,7 @@ async function room({ env = {}, host = '127.0.0.1' } = {}) {
       for (const c of fwd.conns) {
         assert.match(c.head, /^GET \/ HTTP\/1\.1\r\n/, c.head);
         assert.ok(!c.head.includes('#') && !c.head.includes(key), c.head);
-        assert.match(c.head, new RegExp(`\\r\\nOrigin: http://${host.replace(/\./g, '\\.')}:${fwd.port}(\\r|$)`, 'i'));
+        assert.match(c.head, new RegExp(`\\r\\nOrigin: http://${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:${fwd.port}(\\r|$)`, 'i'));
         assert.equal(c.unmasked, 0, 'every client frame is masked');
         for (const t of c.texts) assert.ok(!t.includes(key) && !t.includes('#'), t);
       }

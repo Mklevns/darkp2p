@@ -489,3 +489,9 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 118/118 PASS, purity gate and self-test PASS, `cargo deny check` PASS.
   - `node --test test/interop/desktop.mjs` 13/13 PASS.
   - `android/` was not touched.
+- **Review fixes (PR #39):**
+  - `Debug` on D1 protocol types now shows no peer or room text. `ValidMeta` shows the size and chunk count only. `DecodedFrame` shows the payload length. `JsonValue`/`JsonObject` show their shape. `RoomLink` is `RoomLink(***)`. `Ctrl::Hello` shows the number of caps. Decline and abort reasons, and the server's `error` reasons, are named only when they are known words, otherwise `other`.
+  - `js_number_to_string` breaks ties between two equally short digit strings toward the even digit, as ECMAScript does: Rust's `{:e}` gave `2.9802322387695313e-8` for 2⁻²⁵, V8 gives `…312e-8`. A run over 250 000 doubles against Node found 423 differences before the fix and none after it. Three of those cases are now unit tests.
+  - The interop file's `Origin` regex escapes every regex metacharacter in the host (CodeQL).
+  - Not changed: a malformed frame on the peer's chat stream still aborts an incoming file. The page and Android do the same, so changing only the desktop would break parity; this is left as a separate cross-client task.
+  - Gates: cargo 122/122 with fmt, clippy, purity and deny; npm 272/272; interop 13/13.

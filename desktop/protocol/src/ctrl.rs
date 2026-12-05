@@ -86,12 +86,31 @@ impl std::fmt::Display for ProtocolError {
 impl std::error::Error for ProtocolError {}
 
 /// File metadata after validation ([`parse_meta`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ValidMeta {
     pub name: String,
     pub size: u64,
     pub mime: String,
     pub chunks: u64,
+}
+
+// Never the file name or type.
+impl std::fmt::Debug for ValidMeta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ValidMeta {{ size: {}, chunks: {}, .. }}",
+            self.size, self.chunks
+        )
+    }
+}
+
+/// A peer-supplied reason for `Debug`: a known wire word, or a marker.
+fn known_reason(reason: Option<&str>, known: &[&'static str]) -> &'static str {
+    match reason {
+        None => "none",
+        Some(r) => known.iter().copied().find(|k| *k == r).unwrap_or("other"),
+    }
 }
 
 /// Optional features a client offers in its `hello` (`"caps": [...]`). A
@@ -173,7 +192,14 @@ impl std::fmt::Debug for Ctrl {
         match self {
             Ctrl::Hello {
                 version_ok, caps, ..
-            } => write!(f, "Hello {{ version_ok: {version_ok}, caps: {caps:?} }}"),
+            } => {
+                // Peer-supplied names: only the count.
+                write!(
+                    f,
+                    "Hello {{ version_ok: {version_ok}, caps: {}, .. }}",
+                    caps.len()
+                )
+            }
             Ctrl::HelloAck { sas_nonce } => {
                 write!(f, "HelloAck {{ sas_nonce: {} }}", sas_nonce.is_some())
             }
@@ -182,12 +208,20 @@ impl std::fmt::Debug for Ctrl {
                 write!(f, "Done {{ chunks: {chunks:?}, size: {size:?} }}")
             }
             Ctrl::Accept => f.write_str("Accept"),
-            Ctrl::Decline { reason } => write!(f, "Decline {{ reason: {reason:?} }}"),
+            Ctrl::Decline { reason } => {
+                let known = DeclineReason::ALL.map(DeclineReason::wire);
+                let reason = known_reason(reason.as_deref(), &known);
+                write!(f, "Decline {{ reason: {reason} }}")
+            }
             Ctrl::Ack { seq, done, valid } => {
                 write!(f, "Ack {{ seq: {seq}, done: {done}, valid: {valid} }}")
             }
             Ctrl::Complete => f.write_str("Complete"),
-            Ctrl::Abort { reason } => write!(f, "Abort {{ reason: {reason:?} }}"),
+            Ctrl::Abort { reason } => {
+                let known = AbortReason::ALL.map(AbortReason::wire);
+                let reason = known_reason(reason.as_deref(), &known);
+                write!(f, "Abort {{ reason: {reason} }}")
+            }
             // Never log chat text.
             Ctrl::Chat { .. } => f.write_str("Chat(***)"),
             Ctrl::ChatAck { seq } => write!(f, "ChatAck {{ seq: {seq:?} }}"),
@@ -462,5 +496,24 @@ mod tests {
             hello(&[0u8; 3], &["chat", "sas"], None),
             r#"{"type":"hello","v":3,"nonce":"AAAA","caps":["chat","sas"]}"#
         );
+    }
+
+    #[test]
+    fn debug_hides_peer_text() {
+        let meta = parse_meta(
+            &match crate::json::parse(&meta("secret.pdf", 10, "x/secret", 1)) {
+                Ok(crate::json::JsonValue::Obj(o)) => o,
+                _ => unreachable!(),
+            },
+        )
+        .unwrap();
+        let hello = decode(r#"{"type":"hello","v":3,"caps":["chat","secret"]}"#);
+        let abort = decode(r#"{"type":"abort","reason":"secret"}"#);
+        let decline = decode(r#"{"type":"decline","reason":"size"}"#);
+        let all = format!("{meta:?} {hello:?} {abort:?} {decline:?}");
+        assert!(!all.contains("secret"), "{all}");
+        assert!(all.contains("caps: 2"), "{all}");
+        assert!(all.contains("Abort { reason: other }"), "{all}");
+        assert!(all.contains("Decline { reason: size }"), "{all}");
     }
 }

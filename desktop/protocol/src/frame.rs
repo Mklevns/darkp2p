@@ -279,12 +279,24 @@ impl std::fmt::Display for FrameError {
 
 impl std::error::Error for FrameError {}
 
-#[derive(Debug)]
 pub struct DecodedFrame {
     pub frame_type: FrameType,
     pub transfer_id: TransferId,
     pub seq: u64,
     pub payload: Vec<u8>,
+}
+
+// The payload is plaintext (file data, chat text, metadata): only its length.
+impl std::fmt::Debug for DecodedFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "DecodedFrame {{ frame_type: {:?}, seq: {}, payload: {} bytes, .. }}",
+            self.frame_type,
+            self.seq,
+            self.payload.len()
+        )
+    }
 }
 
 pub const MAX_SEQ: u64 = 0xFFFF_FFFF;
@@ -386,4 +398,25 @@ where
         seq: u64::from(seq),
         payload,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoded_frame_debug_shows_only_the_payload_length() {
+        let frame = DecodedFrame {
+            frame_type: FrameType::Data,
+            transfer_id: TransferId::new([7; TRANSFER_ID_LEN]),
+            seq: 3,
+            payload: b"secret".to_vec(),
+        };
+        let shown = format!("{frame:?}");
+        assert!(
+            !shown.contains("secret") && !shown.contains("115"),
+            "{shown}"
+        );
+        assert!(shown.contains("payload: 6 bytes"), "{shown}");
+    }
 }

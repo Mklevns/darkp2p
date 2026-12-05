@@ -16,7 +16,8 @@ pub struct RoomLink {
 
 impl std::fmt::Debug for RoomLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "RoomLink({}…)", self.room_id.get(..8).unwrap_or(""))
+        // The room ID, even a prefix of it, names the room on the server.
+        f.write_str("RoomLink(***)")
     }
 }
 
@@ -190,6 +191,6 @@ mod tests {
             RoomLink::parse(&made.share_url()).unwrap().fragment(),
             made.fragment()
         );
-        assert!(format!("{made:?}").starts_with("RoomLink(07070707…"));
+        assert_eq!(format!("{made:?}"), "RoomLink(***)");
     }
 }

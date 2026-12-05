@@ -157,6 +157,15 @@ pub enum ServerMessage {
     WsFallback,
 }
 
+/// The `error` reasons server.js sends.
+const SERVER_ERRORS: [&str; 5] = [
+    "relay-limit-exceeded",
+    "invalid-room",
+    "relay-busy",
+    "relay-stalled",
+    "relay-idle",
+];
+
 impl std::fmt::Debug for ServerMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -172,15 +181,17 @@ impl std::fmt::Debug for ServerMessage {
             }
             ServerMessage::Full => f.write_str("Full"),
             ServerMessage::PeerLeft => f.write_str("PeerLeft"),
-            // The server's own reasons are short words; anything else is cut.
+            // The server's own reasons by name; anything else is not shown.
             ServerMessage::Error { reason } => {
-                write!(
-                    f,
-                    "Error({:?})",
-                    reason
-                        .as_deref()
-                        .map(|r| r.chars().take(32).collect::<String>())
-                )
+                let reason = match reason.as_deref() {
+                    None => "none",
+                    Some(r) => SERVER_ERRORS
+                        .iter()
+                        .copied()
+                        .find(|k| *k == r)
+                        .unwrap_or("other"),
+                };
+                write!(f, "Error({reason})")
             }
             ServerMessage::Offer { .. } => f.write_str("Offer(***)"),
             ServerMessage::Answer { .. } => f.write_str("Answer(***)"),
@@ -388,5 +399,17 @@ mod tests {
         for hidden in ["secret", "a1b2c3d4", "192.168", "user", "pass", "turn:t"] {
             assert!(!all.contains(hidden), "{hidden} in {all}");
         }
+    }
+
+    #[test]
+    fn error_reasons_are_named_only_when_known() {
+        let known = ServerMessage::Error {
+            reason: Some("relay-busy".into()),
+        };
+        let other = ServerMessage::Error {
+            reason: Some("secret".into()),
+        };
+        assert_eq!(format!("{known:?}"), "Error(relay-busy)");
+        assert_eq!(format!("{other:?}"), "Error(other)");
     }
 }
