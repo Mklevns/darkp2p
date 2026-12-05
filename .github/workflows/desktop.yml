@@ -1,18 +1,26 @@
 name: Desktop
 
-# Track D: the Rust workspace in desktop/ (docs/improvements/PLAN.md, Phase D0).
+# Track D: the Rust workspace in desktop/ (docs/improvements/PLAN.md, Phases D0-D2).
 on:
   push:
     branches: [main]
     paths:
       - "desktop/**"
       - "test/vectors/**"
+      - "test/interop/**"
+      - "test/helpers/**"
+      - "server.js"
+      - "public/index.html"
       - ".github/workflows/desktop.yml"
   pull_request:
     branches: [main]
     paths:
       - "desktop/**"
       - "test/vectors/**"
+      - "test/interop/**"
+      - "test/helpers/**"
+      - "server.js"
+      - "public/index.html"
       - ".github/workflows/desktop.yml"
   # New RustSec advisories land without a code change.
   schedule:
@@ -86,3 +94,37 @@ jobs:
         with:
           manifest-path: desktop/Cargo.toml
           command: check
+
+  # The CLI against the real server.js and the page in headless Chromium:
+  # direct WebRTC, the WebSocket relay, Hide my IP and Tor mode (through a
+  # SOCKS5 test double), with what the CLI sends recorded and checked.
+  interop:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        working-directory: desktop
+        run: rustup toolchain install
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies and Playwright
+        run: |
+          npm ci
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+
+      - name: Build the CLI
+        working-directory: desktop
+        run: cargo build -p cli --locked
+
+      - name: CLI against the page and server.js
+        run: DARKP2P_CLI=desktop/target/debug/darkp2p node --test --test-concurrency=1 test/interop/desktop.mjs

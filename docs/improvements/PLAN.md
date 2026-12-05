@@ -324,6 +324,18 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * `cargo test -p protocol` passes every group of `test/vectors/v3.json` (`links`, `hkdf`, `aad`, `frames`, `framesBad`, `meta`, `rxTraces`, `txTraces`, `relayBudget`, `reconnectDelay`, `candidates`, `transferKeyCache`, `sas`) and `android-v3.json`.
   * A drift test fails if either file changes without the crate being re-run.
   * The machine tests are ported from `RoomMachineTest`, `ChatTest` and `SasTest`.
+* **As built:**
+  * **Dependencies:** `aes-gcm` (AES only, with zeroize), `hkdf`, `sha2` and `zeroize` 1.9. No I/O or runtime crate; the purity gate passes. D1 used the 0.11 generation of RustCrypto; D2 moved to `aes-gcm` 0.10, `hkdf` 0.12 and `sha2` 0.10 to match webrtc-rs, because `deny.toml` allows one version of each crypto crate (D2 "As built").
+  * **JSON:** the crate has its own parser instead of serde_json, because the page's `JSON.parse` semantics decide what is accepted. It follows them: depth capped at 64, a leading BOM dropped, invalid UTF-8 replaced as `TextDecoder` does, a repeated key keeping its first position and last value, lone surrogates replaced, and numbers printed as ECMAScript prints them.
+  * **Files:** `bytes`, `constants`, `json`, `frame` (codec, keys and the transfer-key LRU), `ctrl`, `link`, `sas`, `budget`, `backoff`, `candidates`, `transfers` (`RxStateMachine`, `TxWindow`), `signaling`, and `room/{types,machine}.rs`. There is no separate `keys.rs`: the keys live with the codec, as in `Frames.kt`.
+  * **`FileNames` moved to D3.** Its rules need Unicode general categories, which belong with the code that writes files, so `storage` ports them there. `parse_meta` already makes the page's name decisions (non-text values, separators, the default name) and passes the page's `meta` vectors.
+  * **Room machine:** `room::RoomMachine` is `RoomMachine.kt` with the same fields and handlers, in the same order. Time and randomness come from a `RoomEnv` the host provides. Its constructor refuses a room ID that is not 16 to 64 hex digits. The room key, session nonces, safety-number nonces and stored token are zeroized on drop; the `join` message hands the host a plain copy of the token to send.
+  * **Descriptions:** no `Debug` output shows a room ID, key, nonce, token, file name, chat text, SDP, candidate line, TURN credential or file contents; tests check this.
+  * **Tests** (101 in the workspace):
+    * vector groups in `tests/vectors.rs` and `tests/traces.rs`;
+    * `android-v3.json` in `tests/android_vectors.rs`: every frame opens, re-encrypts to the same bytes with its own IV, and the 70-chunk transfer passes `RxStateMachine`;
+    * the pins in `tests/drift.rs`;
+    * ports of `RoomMachineTest`, `ChatTest`, `SasTest` and `RobustnessTest`, on a port of `RoomHarness` (`tests/harness`).
 
 ### Phase D2: Transport and live interop
 * **Goal:** the CLI joins real rooms with the page and with Android in every privacy mode.
@@ -346,6 +358,41 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * `node --test test/interop/desktop.mjs` starts the real `server.js` and headless Chromium (`test/interop/chromium.mjs`), and moves files both ways with matching hashes and matching safety numbers. It runs over direct WebRTC, forced WebSocket relay, and Tor mode (through a local SOCKS5 test double that records every request).
   * The test asserts that no request carries the fragment and that Tor mode opened no UDP socket.
   * A CLI ↔ Android-protocol run reuses `:transport`'s interop harness.
+* **As built:**
+  * **Dependencies** (`transport`): tokio, tokio-tungstenite 0.29 with rustls on *ring* and Mozilla's roots (webpki-roots), webrtc-rs 0.21, futures-util, bytes, async-trait and getrandom.
+    * **One copy of each crypto crate:** webrtc-rs 0.21 is built on the 0.10 generation of RustCrypto, so `protocol` moved to `aes-gcm` 0.10.3, `hkdf` 0.12 and `sha2` 0.10. Its tests and vectors pass unchanged. tokio-tungstenite is held at 0.29, because 0.30 brings `sha1` 0.11.
+    * **ring, not aws-lc-rs,** for TLS: aws-lc carries OpenSSL-licensed C, which `deny.toml` refuses, and needs cmake. rustls 0.23.48 marks ring's provider deprecated (no post-quantum key exchange); the one use is marked `#[allow(deprecated)]` with that reason. `cargo deny check` passes.
+  * **SOCKS5h** is our own (`socks.rs`, RFC 1928/1929): the destination always goes as a name (address type 3), the proxy is an address so reaching it needs no lookup, and a per-room isolation value goes as user name and password (Tor's `IsolateSOCKSAuth`). `--tor` finds the proxy on 127.0.0.1:9050 or 9150; `--socks` names it. Arti is not built (decision D-1).
+  * **Runner** (`runner.rs`): `RoomSession.kt` in tokio.
+    * One task owns the machine. A bounded inbox (1 024) means socket readers wait when it is full, so a slow machine slows the relay sender through TCP.
+    * Timers are generation-checked, so a cancelled timer that already fired is ignored.
+    * File I/O runs one operation at a time on a blocking thread. Its queue is capped at 1 024, and an operation past the cap fails as an I/O error.
+    * Inputs the loop gives itself are queued locally, so it never waits on its own inbox.
+    * `Room::close` closes each WebRTC connection (at most 3 s) before signaling, so a browser peer sees the tunnel close instead of waiting for ICE consent to expire. The interop gate found this.
+  * **Relay and signaling writer** (`relay.rs`): one ordered queue per socket for JSON and binary frames. It is capped at 16 MiB: past that the socket is not draining and is closed. A frame's `FrameSent` is posted once it has been written to the socket.
+  * **WebRTC** (`webrtc.rs`):
+    * The initiator creates `"darkdrop"` (ordered) and the offer. Remote candidates wait for the remote description (at most 200).
+    * webrtc-rs's send-buffer limit is set to the page's `HIGH_WATER` (1 MiB), so `send` waits above it and `FrameSent` follows. This is the page's `bufferedAmount` backpressure.
+    * The selected route (TURN or direct) comes from the stats' selected candidate pair.
+    * Local candidates go out with `sdpMLineIndex` 0 and no `sdpMid`, which every browser accepts for the single m-section.
+  * **ICE filter** (`ice_filter.rs`): in relay mode the connection is built with `iceTransportPolicy: relay`, and any local candidate that is not `typ relay` is dropped before the machine sees it. The machine's `candidates::to_signal` then blanks the related address. That makes three layers.
+  * **Signaling caps** (`signaling.rs`, `SignalBudget`): an offer or answer over 32 KB, or a 21st in one pairing, is not sent; that WebRTC attempt fails and the room falls back to the relay. An unchecked message would make the server close the socket (1008), and the machine would read that as a lost connection. A candidate over 2 KB is dropped. The count resets on each `ready`.
+  * **Tor mode:** `Room::start` refuses WebRTC on a Tor profile and an onion origin on a clearnet one. The interop gate shows that the CLI opens no UDP socket (from `/proc`), that the SOCKS double sees only address type 3 with the host name, and that each room has its own isolation value.
+  * **Rejoin:** `--control` lines change Hide my IP (`SetPolicy`; the machine rejoins as on Android) or Tor (the room is closed and joined again on the other profile). A file that was on its way is offered again.
+  * **CLI:** `link`, `send` and `receive`.
+    * A received file is written to a hidden part file. It is fsynced and renamed to a free name (`name (2).ext`) only after verification; it is never overwritten and nothing is left behind on failure.
+    * Names are made safe for Windows, macOS and Linux: separators and reserved characters, control characters, leading dots, trailing dots and spaces, device names, and 200 bytes with the extension kept. The full `FileNames` port is still D3.
+    * The Pro token comes from a file or the environment, never from argv.
+  * **Interop gate** (`test/interop/desktop.mjs`, 13 tests; a CI job in `desktop.yml`): every CLI connection passes through a recording forwarder. It reads the HTTP request and unmasks the client's WebSocket frames, so the tests check what the CLI sent: `GET /`, the server's own `Origin`, every frame masked, and the fragment or key nowhere.
+    * Files both ways with matching SHA-256 and matching safety numbers over direct WebRTC, the forced relay, Hide my IP without Pro (no candidate at all), Hide my IP with Pro and unreachable TURN (a relay-only attempt, then the relay; no host or srflx candidate), and Tor.
+    * No UDP socket in Tor mode, with the same check showing that WebRTC mode does open one.
+    * An onion link refused outside Tor.
+    * The relay budget spent mid-file by another room in the same client bucket.
+    * `full`, and `relay-busy` (the CLI waits for a slot).
+    * A peer leaving during the handshake.
+    * Hide my IP and Tor toggled mid-room.
+    * `invalid-room` cannot come from this client: `RoomLink::parse` and `RoomMachine::new` refuse such IDs first, and D1's tests cover the machine's handling of the reply.
+  * **Not done here:** the CLI ↔ Android run. It needs gradle and the Android SDK, whose installation was declined in this environment. `:transport`'s interop harness (`InteropTest` through `test/interop/peer.mjs`) drives copies of the page, so the run needs `peer.mjs` to start the CLI as one more kind of peer. That change is left open until it can be run against Android.
 
 ### Phase D3: Storage and transfer features
 * **Goal:** large and many files, with no size cap beyond the disk.

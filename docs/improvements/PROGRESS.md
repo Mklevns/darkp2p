@@ -438,3 +438,60 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - `android/` was not touched.
 - **CI on PR #30 (b7f10c9):** every job passed. That includes `desktop (ubuntu-latest)`, `desktop (windows-latest)` (the first Windows build; this sandbox is Linux), and `gates` (purity gate, its self-test, and `cargo-deny-action`).
 
+## Phase D1: `protocol` crate at parity (Track D)
+
+- **Start gate:** `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS; the purity gate passes with the new crypto dependencies.
+- **Primitives:**
+  - hex and the page's lenient Base64URL (`atob` rules, padded by UTF-16 length);
+  - a JSON parser and printer with `JSON.parse` and `JSON.stringify` semantics (see PLAN D1 "As built" for why not serde_json);
+  - frame codec, HKDF keys and the transfer-key LRU;
+  - control messages;
+  - links and origins;
+  - safety number, relay budget, reconnect backoff and candidate policy;
+  - `RxStateMachine` and `TxWindow`.
+- **Room machine:**
+  - `room::RoomMachine` ports `RoomMachine.kt` handler by handler, with time and randomness injected through `RoomEnv`;
+  - `signaling` ports the server messages;
+  - `room::types` holds the inputs, effects, notices and states.
+- **Bounded state** (RULES): seen IDs 64, ended IDs 16, inbound frames 256 data plus 32 control, chat receipts 8, reflexive addresses 16 per side, candidates 150 per pairing, key cache 8. Each evicts the oldest or refuses the newest, as on Android.
+- **Logging** (RULES): every `Debug` that could carry a room ID, key, token, file name, chat text, SDP, candidate, TURN credential or file bytes prints `***` or a length; three tests check this.
+- **Tests:** 101 in the workspace, all passing:
+  - `vectors.rs` (14): every `v3.json` group but the traces, plus the constants;
+  - `traces.rs` (2): every step and state of the 23 `rxTraces` and 24 `txTraces`;
+  - `android_vectors.rs` (1);
+  - `drift.rs` (2), the SHA-256 pins;
+  - `room_machine.rs` (33), `chat.rs` (11), `sas.rs` (7), `robustness.rs` (8);
+  - 20 unit tests in the crate; 3 `cli` tests.
+- **Checks on the tests:**
+  - Removing the relay charge in `send_frame` fails two machine tests.
+  - A unit test of mine was wrong: it expected `"AQ I="` to decode. The page pads by length before `atob` drops the space, so it fails there too; the test was corrected, not the decoder.
+- **Deferred:** `FileNames` moves to D3 (`storage`); PLAN says why.
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 101/101 PASS, purity gate and self-test PASS, `cargo deny check` PASS.
+  - `android/` was not touched.
+
+## Phase D2: transport and live interop (Track D)
+
+- **Start gate:** `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS. PR #39 (D1) was green on Ubuntu and Windows.
+- **Dependencies and the crypto rule:** webrtc-rs 0.21 is built on the 0.10 generation of RustCrypto, and `deny.toml` allows one version of each crypto crate. `protocol` therefore moved to `aes-gcm` 0.10.3, `hkdf` 0.12 and `sha2` 0.10. All of D1's tests and vectors pass unchanged. tokio-tungstenite is held at 0.29 (0.30 brings `sha1` 0.11). TLS is rustls on *ring*; aws-lc-rs carries OpenSSL-licensed C. The purity gate still passes: only `protocol` is held to it.
+- **transport:** `endpoint`, `socks` (SOCKS5h with per-room isolation), `signaling` (WebSocket with `Origin`, the signaling caps), `relay` (ordered writer with `FrameSent`), `webrtc` (webrtc-rs peer, 1 MiB send-buffer backpressure, route from stats), `ice_filter`, and `runner` (`RoomSession.kt` in tokio).
+- **cli:** `darkp2p link`, `send` and `receive`, with `--relay`, `--hide-ip`, `--no-webrtc`, `--tor`, `--socks`, `--token-file`, `--timeout` and `--control` (Hide my IP and Tor changed mid-room).
+- **Bounded state** (RULES): inbox 1 024; updates 1 024; file-operation queue 1 024 (past it the operation fails); outgoing bytes per socket or DataChannel 16 MiB (past it the socket closes or the frame is dropped); pending remote candidates 200 (newer ones dropped); control lines 8. The server's signaling caps are kept on the client side.
+- **Logging** (RULES): the CLI prints notice names, the transport, the safety number and counts, never a room ID, key, token or file name. `Debug` on transport types shows lengths or `***` for signaling text (SDP, candidates, the token), chat text, the Pro token and the Tor isolation value; two tests check this. The CLI's options have no `Debug` (the link holds the key).
+- **Defect the gate found:** a CLI that exited after a direct transfer dropped its peer connection unclosed. The page kept the "tunnel still up" state until ICE consent expired, and the next pairing in that room waited. `Room::close` now closes each connection (at most 3 s) before signaling. The direct test then passed 3 runs of 3, and the whole file 2 runs of 2.
+- **Tests:**
+  - **Rust:** 118 in the workspace. transport 10 (endpoint, SOCKS exchange and isolation, refusals, relay queue cap, ICE filter, signaling budget, two `Debug` checks). cli 10 (arguments, control lines, safe names, part file commit and discard, exact reads, usage, refused links, `link`).
+  - **Interop:** `node --test test/interop/desktop.mjs`, 13 tests, all passing. They cover direct, relay, Hide my IP with and without Pro, Tor through the SOCKS double, no UDP in Tor mode, onion refusal, the budget running out mid-file, `full`, `relay-busy`, a peer leaving during the handshake, mid-room Hide my IP and Tor, and the recorder's frame parser. CI runs them in the new `interop` job of `desktop.yml`.
+- **Not done:** the CLI ↔ Android run. It needs the Android SDK, whose installation was declined here. PLAN D2 "As built" says what it takes.
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 118/118 PASS, purity gate and self-test PASS, `cargo deny check` PASS.
+  - `node --test test/interop/desktop.mjs` 13/13 PASS.
+  - `android/` was not touched.
+- **Review fixes (PR #39):**
+  - `Debug` on D1 protocol types now shows no peer or room text. `ValidMeta` shows the size and chunk count only. `DecodedFrame` shows the payload length. `JsonValue`/`JsonObject` show their shape. `RoomLink` is `RoomLink(***)`. `Ctrl::Hello` shows the number of caps. Decline and abort reasons, and the server's `error` reasons, are named only when they are known words, otherwise `other`.
+  - `js_number_to_string` breaks ties between two equally short digit strings toward the even digit, as ECMAScript does: Rust's `{:e}` gave `2.9802322387695313e-8` for 2⁻²⁵, V8 gives `…312e-8`. A run over 250 000 doubles against Node found 423 differences before the fix and none after it. Three of those cases are now unit tests.
+  - The interop file's `Origin` regex escapes every regex metacharacter in the host (CodeQL).
+  - Not changed: a malformed frame on the peer's chat stream still aborts an incoming file. The page and Android do the same, so changing only the desktop would break parity; this is left as a separate cross-client task.
+  - Gates: cargo 122/122 with fmt, clippy, purity and deny; npm 272/272; interop 13/13.

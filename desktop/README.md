@@ -5,8 +5,39 @@ page and the Android app. It talks to the existing server and peers exactly as
 they do: no backend or wire changes. The plan, its invariants and its phases
 are Track D in [`docs/improvements/PLAN.md`](../docs/improvements/PLAN.md).
 
-**Status: Phase D0, scaffolding.** The crates are empty. `darkp2p --version`
-works; `send` and `receive` arrive in Phase D2.
+**Status: Phase D2.** `protocol` passes every group of both vector files and
+the ported Android machine tests. `transport` carries it over real sockets:
+signaling, the WebRTC DataChannel, the WebSocket relay and Tor (SOCKS5h). The
+CLI sends and receives with the page in every privacy mode
+(`test/interop/desktop.mjs`). `storage`, `os-integration` and `app` are still
+empty.
+
+## The CLI
+
+```bash
+cargo run -p cli -- link
+```
+
+```bash
+cargo run -p cli -- send '<link>' report.pdf photo.jpg
+```
+
+```bash
+cargo run -p cli -- receive '<link>' --dir ~/Downloads --count 2
+```
+
+The link is the whole URL with its `#fragment`; quote it. Options:
+
+* `--relay` always uses the server's WebSocket relay.
+* `--hide-ip` hides this device's address: TURN only with a Pro token, otherwise the relay.
+* `--tor` (or `--socks 127.0.0.1:9150`) connects only through Tor, naming every host through SOCKS5h. WebRTC is never created and nothing is resolved locally.
+* `--token-file <path>` reads a Pro token from a file (or from `DARKP2P_TOKEN`), never from the command line.
+* `--control` reads `hide-ip on|off` and `tor on|off` on standard input and rejoins the room under the new setting.
+
+Status goes to standard error. Standard output has a few stable lines:
+`transport direct|turn|relay`, `safety-number 123 456`, `sent n/m` and
+`saved n/m`. A received file appears under its final name only once verified;
+until then it is a hidden `.darkp2p-*.part` file.
 
 ## Crates
 
@@ -44,10 +75,17 @@ scripts/check-purity.sh && scripts/check-purity.sh --self-test
 cargo deny check
 ```
 
-`cargo deny` needs `cargo install --locked cargo-deny` once. CI runs all five
-on every change under `desktop/` or `test/vectors/`
-(`.github/workflows/desktop.yml`); format, clippy and tests run on Ubuntu and
-Windows.
+`cargo deny` needs `cargo install --locked cargo-deny` once. The live interop
+gate needs Playwright's Chromium (see `test/interop/chromium.mjs`); from the
+repository root:
+
+```bash
+node --test test/interop/desktop.mjs
+```
+
+CI runs all of these on every change under `desktop/`, `test/vectors/`,
+`test/interop/`, `server.js` or the page (`.github/workflows/desktop.yml`);
+format, clippy and tests run on Ubuntu and Windows.
 
 ## Gates
 
@@ -64,4 +102,6 @@ Windows.
   * one version of each crypto crate;
   * crates.io as the only source.
 * **Vectors:** `../test/vectors/README.md` documents every group of `v3.json`
-  and `android-v3.json`. Phase D1 makes `protocol` pass all of them.
+  and `android-v3.json`; `protocol/tests/` checks all of them.
+  `protocol/tests/drift.rs` pins both files by SHA-256, so a change to either
+  fails until the pin is updated after the other tests pass against it.
