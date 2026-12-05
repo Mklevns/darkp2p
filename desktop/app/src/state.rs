@@ -115,6 +115,8 @@ pub struct AppState {
     keychain: Arc<Keychain<SystemKeychain>>,
     ui: Arc<WindowUi>,
     claim_wake: Notify,
+    /// Held for a whole checkout: two clicks cannot both start one.
+    pub checkout: tokio::sync::Mutex<()>,
     pub tray: AtomicBool,
     chat_ids: AtomicU64,
 }
@@ -271,6 +273,7 @@ impl AppState {
             keychain: Arc::new(Keychain::new(SystemKeychain)),
             ui,
             claim_wake: Notify::new(),
+            checkout: tokio::sync::Mutex::new(()),
             tray: AtomicBool::new(false),
             chat_ids: AtomicU64::new(1),
         }

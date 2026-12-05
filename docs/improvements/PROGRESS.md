@@ -591,7 +591,7 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
     - A drop of more than 1 000 items was cut to 1 000 silently; it is now refused whole with "send a folder instead", as a launch is.
     - `Source::open` opened anything that was not a folder, and a FIFO blocks until a writer comes. A FIFO, socket or device is now refused before it is opened.
     - Text inputs had `outline: none`, which beat the shared `:focus-visible` outline; removed.
-    - **Left open for the maintainer:** a second checkout replaces the one stored claim, so a first invoice paid afterwards cannot be collected by the app. Refusing a checkout while a claim waits would block buying again for up to 48 h after an abandoned invoice; keeping several claims changes the keychain format. Either is a product decision.
+    - A second checkout replaced the one stored claim, so a first invoice paid afterwards could not be collected. As decided by the maintainer, a checkout is now refused while a claim waits (until it is paid or its 48 hours pass), checkouts run one at a time, and the window disables the tier buttons meanwhile.
 
 ## Phase D4: desktop app and OS integration (Track D)
 

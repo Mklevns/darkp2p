@@ -305,6 +305,10 @@
     $('keychainNote').hidden = state.keychain !== 'unavailable';
     const c = state.claim;
     $('claimState').hidden = !c;
+    // One checkout at a time: the app refuses another while one waits.
+    document.querySelectorAll('.tier').forEach((b) => {
+      b.disabled = !!c;
+    });
     if (c) {
       const tier = c.tier === 'pro-1d' ? 'Pro, 1 day' : 'Pro, 30 days';
       $('claimState').textContent =

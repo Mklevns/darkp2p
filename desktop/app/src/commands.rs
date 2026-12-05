@@ -397,9 +397,19 @@ pub struct CheckoutView {
     pub claim_not_saved: bool,
 }
 
+/// Why a checkout is refused while another waits for its payment.
+const PAYMENT_WAITING: &str = "A checkout is already waiting for its payment. The app collects the token when it is paid, for up to 48 hours after the checkout; a new one can start once it is paid or that time has passed.";
+
 #[tauri::command]
 pub async fn pro_checkout(state: St<'_>, tier: String) -> Result<CheckoutView, String> {
     let tier = Tier::from_name(&tier).ok_or("Unknown tier.")?;
+    // One claim is kept, and the server's token can only be collected with
+    // it: a new checkout would replace a waiting one whose invoice may still
+    // be paid. Refused until that one is paid or expires.
+    let _one_at_a_time = state.checkout.lock().await;
+    if state.saved_claim().await.is_some() {
+        return Err(PAYMENT_WAITING.into());
+    }
     let server = state.inner.lock().await.settings.server.clone();
     let profile = state.api_profile(&server).await?;
     let result = pro::checkout(&server, &profile, tier, now_ms())
