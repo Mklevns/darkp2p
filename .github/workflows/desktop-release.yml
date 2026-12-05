@@ -1,0 +1,522 @@
+name: Desktop release
+
+# Phase D5 (docs/improvements/PLAN.md): the desktop installers from a tag,
+# with no hand steps.
+#
+# A tag desktop-vX.Y.Z (matching desktop/Cargo.toml) on main builds NSIS and
+# MSI on Windows and the AppImage, .deb and .rpm on Ubuntu 22.04 (the glibc
+# baseline), installs each one in a clean machine or container, checks that
+# a second build gives the same .deb, then signs every installer with the
+# updater key, writes latest.json, SHA256SUMS.txt and the AUR PKGBUILD,
+# verifies all of it and opens a draft GitHub release. The maintainer checks
+# the hashes, signs SHA256SUMS.txt offline with the release key, and runs
+# scripts/publish-desktop.sh (decision D-3; desktop/packaging/keys/README.md).
+#
+# On a pull request that touches the packaging, the same jobs run on the
+# workspace version with a throwaway updater key and no release.
+on:
+  push:
+    tags: ["desktop-v*"]
+  pull_request:
+    branches: [main]
+    # Everything that ends up in an installer: any desktop source, so a
+    # change that breaks packaging is caught before it reaches a tag.
+    paths:
+      - "desktop/**"
+      - "scripts/publish-desktop.sh"
+      - ".github/workflows/desktop-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  TAURI_CLI_VERSION: "2.13.0"
+
+jobs:
+  meta:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      epoch: ${{ steps.meta.outputs.epoch }}
+      release: ${{ steps.meta.outputs.release }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # all tags and main, for the checks below
+
+      - name: Version, time and release checks
+        id: meta
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' desktop/Cargo.toml)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "desktop/Cargo.toml version '$version' is not X.Y.Z" >&2
+            exit 1
+          fi
+          release=false
+          if [[ $REF == refs/tags/desktop-v* ]]; then
+            release=true
+            if [ "$TAG" != "desktop-v$version" ]; then
+              echo "tag $TAG does not match desktop/Cargo.toml version $version" >&2
+              exit 1
+            fi
+            # Only reviewed code is released.
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "the tagged commit is not on main" >&2
+              exit 1
+            fi
+            # The version must increase.
+            newest=$(git tag -l 'desktop-v*' | grep -E '^desktop-v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | grep -vxF "$TAG" | sed 's/^desktop-v//' | sort -V | tail -n 1)
+            if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+              echo "$version is not newer than the released $newest" >&2
+              exit 1
+            fi
+            if [ -n "$newest" ] && [ "$newest" = "$version" ]; then
+              echo "$version is already released" >&2
+              exit 1
+            fi
+            if [ ! -f desktop/packaging/keys/updater.pub ]; then
+              echo "desktop/packaging/keys/updater.pub is missing: see desktop/packaging/keys/README.md" >&2
+              exit 1
+            fi
+          fi
+          {
+            echo "version=$version"
+            echo "epoch=$(git log -1 --format=%ct)"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+          echo "version $version, release $release"
+
+  build:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows
+            runner: windows-latest
+          - os: linux
+            runner: ubuntu-22.04
+          # The reproducibility check: the .deb again, on another runner.
+          - os: linux
+            runner: ubuntu-22.04
+            bundles: deb
+            again: true
+    name: build (${{ matrix.os }}${{ matrix.again && ', again' || '' }})
+    runs-on: ${{ matrix.runner }}
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.meta.outputs.epoch }}
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Install the app's system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libdbus-1-dev libxdo-dev pkg-config xdg-utils file
+
+      - name: Cache the Tauri CLI
+        id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri
+            ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-${{ env.TAURI_CLI_VERSION }}-${{ matrix.runner }}
+
+      - name: Install the Tauri CLI
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+
+      - name: Build the installers
+        env:
+          OS: ${{ matrix.os }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          BUNDLES: ${{ matrix.bundles }}
+        run: packaging/build.sh "$OS" "$VERSION" ../dist $BUNDLES
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.again && 'deb-again' || format('installers-{0}', matrix.os) }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  reproducible:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download both builds of the .deb
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{installers-linux,deb-again}"
+          path: dist
+
+      - name: Compare
+        run: |
+          a=$(ls dist/installers-linux/*.deb)
+          b=$(ls dist/deb-again/*.deb)
+          sha256sum "$a" "$b"
+          if ! cmp -s "$a" "$b"; then
+            echo "two builds of the same commit gave different .deb files" >&2
+            sudo apt-get install -y --no-install-recommends diffoscope-minimal > /dev/null 2>&1 \
+              && diffoscope --text - "$a" "$b" | head -n 200 || true
+            exit 1
+          fi
+          echo "the .deb is reproducible"
+
+  smoke-windows:
+    needs: [meta, build]
+    runs-on: windows-latest
+    steps:
+      - name: Download the Windows installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-windows
+          path: dist
+
+      # The MSI goes first, on a clean machine: an NSIS uninstall keeps the
+      # install folder in HKCU\Software\darkp2p\darkp2p, and a later MSI
+      # installs there instead of Program Files (Tauri's installers follow a
+      # previous install's folder). The MSI installs for every user into
+      # Program Files.
+      - name: MSI quiet install, run and uninstall
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path "dist\darkp2p-$env:VERSION-windows-x64.msi").Path
+          $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'msi-install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content msi-install.log -Tail 60; throw "msiexec /i exited with $($p.ExitCode)" }
+          $dir = Join-Path $env:ProgramFiles 'darkp2p'
+          foreach ($f in 'darkp2p.exe', 'darkp2p-app.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is not installed in $dir" }
+          }
+          $got = & (Join-Path $dir 'darkp2p.exe') --version
+          if ($got -ne "darkp2p $env:VERSION") { throw "darkp2p --version printed '$got'" }
+          Write-Output "darkp2p --version -> $got"
+          foreach ($k in 'HKLM:\Software\Classes\darkp2p\shell\open\command',
+                         'HKLM:\Software\Classes\*\shell\darkp2p.send\command',
+                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send\command') {
+            # Tauri's own handler uses the 8.3 path ([!Path]), so compare
+            # the file the command names with the installed app, not names.
+            $v = (Get-Item -LiteralPath $k).GetValue('')
+            if ($v -notmatch '^"([^"]+)"') { throw "$k is '$v'" }
+            $exe = $Matches[1]
+            if (-not (Test-Path -LiteralPath $exe) -or
+                (Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $dir 'darkp2p-app.exe')).Hash) {
+              throw "$k runs '$exe', which is not the installed darkp2p-app.exe"
+            }
+            Write-Output "$k -> $v"
+          }
+          $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
+          if (Test-Path (Join-Path $dir 'darkp2p.exe')) { throw 'darkp2p.exe is still there after uninstall' }
+          foreach ($k in 'HKLM:\Software\Classes\darkp2p',
+                         'HKLM:\Software\Classes\*\shell\darkp2p.send',
+                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send') {
+            if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
+          }
+          Write-Output 'MSI installs, runs and uninstalls cleanly'
+
+      # NSIS installs per user, silently, into %LOCALAPPDATA%\darkp2p.
+      - name: NSIS silent install, run and uninstall
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = (Resolve-Path "dist\darkp2p-$env:VERSION-windows-x64-setup.exe").Path
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the NSIS installer exited with $($p.ExitCode)" }
+          $dir = Join-Path $env:LOCALAPPDATA 'darkp2p'
+          foreach ($f in 'darkp2p.exe', 'darkp2p-app.exe', 'uninstall.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is not installed in $dir" }
+          }
+          $got = & (Join-Path $dir 'darkp2p.exe') --version
+          if ($got -ne "darkp2p $env:VERSION") { throw "darkp2p --version printed '$got'" }
+          Write-Output "darkp2p --version -> $got"
+          foreach ($k in 'HKCU:\Software\Classes\darkp2p\shell\open\command',
+                         'HKCU:\Software\Classes\*\shell\darkp2p.send\command',
+                         'HKCU:\Software\Classes\Directory\shell\darkp2p.send\command') {
+            # Tauri's own handler uses the 8.3 path ([!Path]), so compare
+            # the file the command names with the installed app, not names.
+            $v = (Get-Item -LiteralPath $k).GetValue('')
+            if ($v -notmatch '^"([^"]+)"') { throw "$k is '$v'" }
+            $exe = $Matches[1]
+            if (-not (Test-Path -LiteralPath $exe) -or
+                (Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $dir 'darkp2p-app.exe')).Hash) {
+              throw "$k runs '$exe', which is not the installed darkp2p-app.exe"
+            }
+            Write-Output "$k -> $v"
+          }
+          $p = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "the uninstaller exited with $($p.ExitCode)" }
+          # The uninstaller copies itself and returns at once: wait for the files to go.
+          for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir 'darkp2p.exe')); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path (Join-Path $dir 'darkp2p.exe')) { throw 'darkp2p.exe is still there after uninstall' }
+          foreach ($k in 'HKCU:\Software\Classes\darkp2p',
+                         'HKCU:\Software\Classes\*\shell\darkp2p.send',
+                         'HKCU:\Software\Classes\Directory\shell\darkp2p.send') {
+            if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
+          }
+          Write-Output 'NSIS installs, runs and uninstalls cleanly'
+
+  smoke-linux:
+    needs: [meta, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: deb
+            image: ubuntu:22.04
+          - kind: deb
+            image: ubuntu:24.04
+          - kind: deb
+            image: debian:12
+          - kind: rpm
+            image: fedora:43
+          - kind: appimage
+    name: smoke-linux (${{ matrix.kind }}${{ matrix.image && format(', {0}', matrix.image) || '' }})
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: desktop/packaging
+
+      - name: Download the Linux installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installers-linux
+          path: dist
+
+      - name: Install, run and remove in a clean container
+        if: matrix.kind != 'appimage'
+        env:
+          KIND: ${{ matrix.kind }}
+          IMAGE: ${{ matrix.image }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          case $KIND in
+            deb) pkg=darkp2p-$VERSION-linux-amd64.deb ;;
+            rpm) pkg=darkp2p-$VERSION-linux-x86_64.rpm ;;
+          esac
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/desktop/packaging:/p:ro" "$IMAGE" \
+            bash /p/smoke-linux.sh "$KIND" "/dist/$pkg" "$VERSION"
+
+      - name: Run the AppImage without FUSE
+        if: matrix.kind == 'appimage'
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-0 libgtk-3-0
+          bash desktop/packaging/smoke-linux.sh appimage "dist/darkp2p-$VERSION-linux-x86_64.AppImage" "$VERSION"
+
+  # On a pull request: the whole release directory with a throwaway updater
+  # key and a throwaway release key, then the publish script against a local
+  # directory, so every signing and verification path runs before a tag does.
+  assemble-dry-run:
+    if: needs.meta.outputs.release != 'true'
+    needs: [meta, build]
+    runs-on: ubuntu-24.04   # minisign is packaged from 24.04 on
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.meta.outputs.epoch }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install minisign and rsync
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign rsync
+
+      - name: Restore the Tauri CLI
+        id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-${{ env.TAURI_CLI_VERSION }}-ubuntu-22.04
+
+      - name: Install the Tauri CLI
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
+        working-directory: desktop
+        run: |
+          rustup toolchain install
+          cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+
+      - name: Download the installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: release
+          merge-multiple: true
+
+      - name: Assemble, sign and verify with throwaway keys
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          keys=$(mktemp -d)
+          password=$(openssl rand -hex 16)
+          cargo tauri signer generate --ci -p "$password" -w "$keys/updater.key" > /dev/null
+          base64 -d < "$keys/updater.key.pub" > "$keys/updater.pub"
+          TAURI_SIGNING_PRIVATE_KEY=$(cat "$keys/updater.key") TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$password \
+            desktop/packaging/assemble.sh release "$VERSION" "$keys/updater.pub"
+          # What the maintainer does offline with the release key.
+          minisign -G -W -p "$keys/release.pub" -s "$keys/release.key" > /dev/null
+          minisign -S -s "$keys/release.key" -m release/SHA256SUMS.txt > /dev/null
+          desktop/packaging/verify.sh release "$keys/updater.pub" "$keys/release.pub"
+          # A changed byte must be caught.
+          cp -r release tampered
+          printf 'x' >> "tampered/darkp2p-$VERSION-linux-amd64.deb"
+          if desktop/packaging/verify.sh tampered "$keys/updater.pub" "$keys/release.pub" 2> /dev/null; then
+            echo "verify.sh accepted a changed .deb" >&2
+            exit 1
+          fi
+          # publish-desktop.sh against a local directory, with these keys pinned.
+          cp "$keys/updater.pub" "$keys/release.pub" desktop/packaging/keys/
+          scripts/publish-desktop.sh release local "$RUNNER_TEMP/downloads"
+          test "$(node -p "require('$RUNNER_TEMP/downloads/latest.json').version")" = "$VERSION"
+          if scripts/publish-desktop.sh release local "$RUNNER_TEMP/downloads" 2> /dev/null; then
+            echo "publish-desktop.sh published the same version twice" >&2
+            exit 1
+          fi
+
+  release:
+    if: needs.meta.outputs.release == 'true'
+    needs: [meta, build, reproducible, smoke-windows, smoke-linux]
+    runs-on: ubuntu-24.04   # minisign is packaged from 24.04 on
+    # Settings > Environments > desktop-release: required reviewers, tags
+    # desktop-v* only. The updater key exists only there (decision D-3).
+    environment: desktop-release
+    permissions:
+      contents: write   # the draft release
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.meta.outputs.epoch }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+
+      - name: Restore the Tauri CLI
+        id: tauri-cli
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-tauri
+          key: tauri-cli-${{ env.TAURI_CLI_VERSION }}-ubuntu-22.04
+
+      - name: Install the Tauri CLI
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
+        working-directory: desktop
+        run: |
+          rustup toolchain install
+          cargo install tauri-cli --version "$TAURI_CLI_VERSION" --locked
+
+      - name: Download the installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: release
+          merge-multiple: true
+
+      - name: Sign with the updater key, assemble and verify
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: desktop/packaging/assemble.sh release "$VERSION" desktop/packaging/keys/updater.pub
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          hash=$(node scripts/page-hash.mjs)
+          {
+            echo "## darkp2p desktop $VERSION"
+            echo
+            echo "Windows (NSIS, MSI) and Linux (AppImage, .deb, .rpm, AUR PKGBUILD). The Windows"
+            echo "installers are not Authenticode-signed in the beta (decision D-2): SmartScreen"
+            echo "asks before the first run. Every file is listed in \`SHA256SUMS.txt\`, which the"
+            echo "maintainer signs with the release key before publishing."
+            echo
+            echo "## SHA-256"
+            echo
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "Check with \`sha256sum -c SHA256SUMS.txt\` (Linux) or \`Get-FileHash\` (PowerShell), and"
+            echo "the signature with \`minisign -Vm SHA256SUMS.txt -p release.pub\` once it is attached."
+            echo
+            echo "## Page script hash"
+            echo
+            echo "The web page at this commit allows exactly one inline script:"
+            echo
+            echo '```'
+            echo "'$hash'"
+            echo '```'
+            echo
+            echo "## Before publishing"
+            echo
+            echo "1. \`gh release download $TAG -D desktop-$VERSION\` and compare its \`SHA256SUMS.txt\` with the one above."
+            echo "2. \`minisign -Sm desktop-$VERSION/SHA256SUMS.txt -s <release key>\` on the offline machine; attach the \`.minisig\`."
+            echo "3. \`scripts/publish-desktop.sh desktop-$VERSION <user@droplet>\`, then publish this draft."
+          } > release-notes.md
+          # The draft must name the commit these installers came from.
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "$TAG now points at $tagged, not the built $GITHUB_SHA" >&2
+            exit 1
+          fi
+          # A re-run finds the draft an earlier attempt made, and refreshes it.
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" != true ]; then
+              echo "$TAG is already published; not touching it" >&2
+              exit 1
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release/*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "darkp2p desktop $VERSION" --notes-file release-notes.md release/*
+          fi

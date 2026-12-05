@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "darkp2p",
-  "version": "0.0.0",
   "identifier": "com.darkp2p.desktop",
   "build": {
     "frontendDist": "ui"
@@ -25,11 +24,67 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": [
+      "nsis",
+      "msi",
+      "deb",
+      "rpm",
+      "appimage"
+    ],
+    "publisher": "darkp2p",
+    "copyright": "MIT License",
+    "homepage": "https://darkp2p.com",
+    "license": "MIT",
+    "category": "Utility",
+    "shortDescription": "End-to-end encrypted peer-to-peer file transfer",
+    "longDescription": "darkp2p sends files and folders between two devices, end-to-end encrypted, through the same rooms as darkp2p.com and the Android app.",
     "icon": [
       "icons/icon.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "../packaging/windows/hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "../packaging/windows/send-with.wxs"
+        ],
+        "componentRefs": [
+          "SendWithDarkp2p"
+        ]
+      }
+    },
+    "linux": {
+      "deb": {
+        "recommends": [
+          "python3-nautilus"
+        ],
+        "files": {
+          "/usr/share/kio/servicemenus/darkp2p-send.desktop": "../packaging/dolphin/darkp2p-send.desktop",
+          "/usr/share/nautilus-python/extensions/darkp2p_send.py": "../packaging/nautilus/darkp2p_send.py"
+        }
+      },
+      "rpm": {
+        "recommends": [
+          "nautilus-python"
+        ],
+        "release": "1",
+        "files": {
+          "/usr/share/kio/servicemenus/darkp2p-send.desktop": "../packaging/dolphin/darkp2p-send.desktop",
+          "/usr/share/nautilus-python/extensions/darkp2p_send.py": "../packaging/nautilus/darkp2p_send.py"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   },
   "plugins": {
     "deep-link": {
