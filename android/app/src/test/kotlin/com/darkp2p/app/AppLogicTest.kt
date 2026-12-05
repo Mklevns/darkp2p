@@ -146,7 +146,13 @@ class AppLogicTest {
 
     @Test
     fun `a share link survives being drawn as a QR code and read back`() {
-        for (text in listOf(link.shareUrl, "$onion/#${link.fragment}", link.fragment)) {
+        // Besides a fresh link, two that the single-code reader alone misreads
+        // (a data run that looks like a finder pattern); see QrCodes.decode.
+        val hard = listOf(
+            "https://darkp2p.com/#bb51b080d0f4aa75882ab0d7d5c3fd06:N05Y6cSM9c3oaL8ujpLadyWwxEq0WBiIYzktC8Z-7g4",
+            "323cee6a245ed248c1266ac7758892b0:7E7M98AraoTuEcQLH5jA1uEu2MuwltryTuVhsbJGh9w",
+        )
+        for (text in listOf(link.shareUrl, "$onion/#${link.fragment}", link.fragment) + hard) {
             val matrix = QrCodes.encode(text)
             // Drawn as it is on screen: dark on white, several pixels per module.
             val scale = 4

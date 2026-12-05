@@ -379,4 +379,11 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **New finding fixed:** `relayRoomsOfClients` counted the union of both peers' rooms, so two clients with 1 room each were refused a shared third room under a limit of 2. It also switched the room limit off with `RELAY_CLIENT_FREE_MB=0`.
   - It now counts each clearnet client's rooms on its own, takes the highest, and does not depend on byte metering.
   - New test in `hardening.test.mjs`; it fails on the old code. `wsPair` gained `headersB` to give the two peers different addresses.
+- **Android CI on PR #30** (the first run with the SDK modules):
+  - **`TorTest` (`:transport`):** it compared the whole `/health` body with `ok`. Phase 5.F added two level lines, so it now checks the first line, as the container healthcheck does. This was the only Android reader of `/health`, and it failed on every run; a later run only hid it because Gradle stopped at the `:app` failure first.
+  - **`AppLogicTest` QR round trip (`:app`), flaky:**
+    - The link is random, and ZXing's single-code reader misreads about 1 code in 150 rendered at 4 px per module. A run of data modules looks like a finder pattern and the reader picks the wrong three. Reproduced at 40 in 6,000, and the same with a 4-module margin.
+    - `QrCodes.decode` now falls back to `QRCodeMultiReader`, which tries the other combinations of finder patterns. That also helps camera scans.
+    - The test keeps a random link and adds two links that the single-code reader alone misreads.
+    - Checked by compiling `QrCodes.kt` with Kotlin 2.4.21 against ZXing 3.5.4 here: 0 failures in 2,002 links, including those two. A blank picture still reads as null.
 
