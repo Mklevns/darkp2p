@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  "Send with darkp2p" in Explorer for every user, added by the MSI (Phase D5).
+  The same verb, label and command as the app's own Settings switch
+  (desktop/os-integration/src/shell.rs). A user's HKCU copy, from Settings,
+  takes precedence over this one, so the entry never shows twice. Removed
+  with the product.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="SendWithDarkp2p" Guid="6c1f0d4e-4a57-4c4e-9d0b-6a8f6f1e2d31">
+        <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\darkp2p.send">
+          <RegistryValue Type="string" Value="Send with darkp2p" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[!Path]&quot;,0" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[!Path]&quot; --send &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\darkp2p.send">
+          <RegistryValue Type="string" Value="Send with darkp2p" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[!Path]&quot;,0" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[!Path]&quot; --send &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

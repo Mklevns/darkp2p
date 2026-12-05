@@ -605,3 +605,17 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Run here** (Ubuntu container, Xvfb with a D-Bus session, no tray host and no Secret Service): the real app started and rendered; a second launch with a `darkp2p://` link handed over and the window asked before joining; `--send` while not in a room queued the file and sent it after joining. Against a local `server.js`, the CLI sent a 3 MB file to the app over direct WebRTC, and the app sent a file and a folder to `darkp2p receive --extract`; every SHA-256 matched. The Linux scheme handler (`darkp2p-app-handler.desktop`) was written on start. `cargo clippy` for app and cli also passes for `x86_64-pc-windows-gnu`.
 - **Manual QA** (`docs/improvements/D4-QA.md`): **not run**. It needs Windows 11, Windows 10, Ubuntu 24.04 GNOME Wayland and Fedora or KDE X11 desktops, which this environment does not have.
 - **Not covered:** the CLI ↔ Android run (no SDK, as in D2 and D3); the WebView2 bootstrapper (D5).
+
+## Phase D5: packaging and release pipeline (Track D)
+
+- **Start gate:** passed on bdd13f4 (`main`) before any change: cargo 204/204 with fmt and clippy; `npm run check`.
+- **Added:** `.github/workflows/desktop-release.yml`; `desktop/packaging/` (`build.sh`, `normalize-deb.sh`, `assemble.sh`, `verify.sh`, `smoke-linux.sh`, `names.sh`, `tauri.release.json`, `windows/{hooks.nsh,send-with.wxs}`, `dolphin/darkp2p-send.desktop`, `nautilus/darkp2p_send.py`, `aur/PKGBUILD.in`, `keys/README.md`); `scripts/publish-desktop.sh`. **Changed:** `desktop/app/tauri.conf.json` (bundle section; the version now comes from Cargo), `desktop/app/src/main.rs` (`--version` before any window). PLAN D5 "As built" has the design.
+- **Decisions followed:** D-2 (no Authenticode; the draft's notes say so), D-3 (updater key only in the `desktop-release` environment; the release key never in CI, and nothing is published until the maintainer's offline signature verifies), D-4 (rsync to the Droplet's static directory, two versions kept, `latest.json` switched last).
+- **Run here** (Ubuntu 24.04 container, so not the 22.04 glibc baseline CI uses):
+  - `build.sh linux` built the AppImage, `.deb` and `.rpm`. The `.deb` installed, ran (`darkp2p --version`, `darkp2p-app --version`) and removed cleanly in a clean `ubuntu:24.04` container; the AppImage ran with `--appimage-extract-and-run --version`. The same `.deb` fails on `ubuntu:22.04` (glibc 2.39), as expected for a 24.04 build: CI builds on 22.04.
+  - A second build from an empty `target/` gave a byte-identical `.deb` (and AppImage).
+  - `assemble.sh` and `verify.sh` with throwaway keys (Windows files stubbed): 12 checksums, 5 updater signatures that `minisign -V` accepts, `latest.json`. Refused: a changed byte, an unlisted file, a swapped `.sig`.
+  - `publish-desktop.sh` to a local directory and, through stand-in `ssh` and `rsync`, to a "remote" one: 0.0.0, 0.0.2, 0.1.0 published in order, 0.0.0 pruned, the same version and an older one refused.
+  - `shellcheck` clean on every script.
+- **Not run here:** the Windows build and its smoke tests, and the `.rpm` and Debian 12 smoke tests (no package mirrors reachable from this container). The pull request's own run of `desktop-release.yml` covers them.
+- **Needs the maintainer before the first release:** the release and updater keys, `desktop/packaging/keys/{release,updater}.pub`, and the `desktop-release` environment with its two secrets (`desktop/packaging/keys/README.md`).

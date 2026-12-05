@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/allfiles;inode/directory;
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+Actions=darkp2pSend;
+
+[Desktop Action darkp2pSend]
+Name=Send with darkp2p
+Icon=darkp2p-app
+Exec=/usr/bin/darkp2p-app --send %F
