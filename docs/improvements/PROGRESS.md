@@ -436,5 +436,5 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
   - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 3/3 PASS, purity gate and self-test PASS, `cargo deny check` (0.22.3) PASS.
   - `android/` was not touched.
-- **NOT VERIFIED HERE:** the Windows leg of the CI job. This sandbox is Linux, so the pull request's CI run is the first Windows build.
+- **CI on PR #30 (b7f10c9):** every job passed. That includes `desktop (ubuntu-latest)`, `desktop (windows-latest)` (the first Windows build; this sandbox is Linux), and `gates` (purity gate, its self-test, and `cargo-deny-action`).
 
