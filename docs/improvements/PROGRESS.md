@@ -470,3 +470,22 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
   - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 101/101 PASS, purity gate and self-test PASS, `cargo deny check` PASS.
   - `android/` was not touched.
+
+## Phase D2: transport and live interop (Track D)
+
+- **Start gate:** `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS. PR #39 (D1) was green on Ubuntu and Windows.
+- **Dependencies and the crypto rule:** webrtc-rs 0.21 is built on the 0.10 generation of RustCrypto, and `deny.toml` allows one version of each crypto crate. `protocol` therefore moved to `aes-gcm` 0.10.3, `hkdf` 0.12 and `sha2` 0.10. All of D1's tests and vectors pass unchanged. tokio-tungstenite is held at 0.29 (0.30 brings `sha1` 0.11). TLS is rustls on *ring*; aws-lc-rs carries OpenSSL-licensed C. The purity gate still passes: only `protocol` is held to it.
+- **transport:** `endpoint`, `socks` (SOCKS5h with per-room isolation), `signaling` (WebSocket with `Origin`, the signaling caps), `relay` (ordered writer with `FrameSent`), `webrtc` (webrtc-rs peer, 1 MiB send-buffer backpressure, route from stats), `ice_filter`, and `runner` (`RoomSession.kt` in tokio).
+- **cli:** `darkp2p link`, `send` and `receive`, with `--relay`, `--hide-ip`, `--no-webrtc`, `--tor`, `--socks`, `--token-file`, `--timeout` and `--control` (Hide my IP and Tor changed mid-room).
+- **Bounded state** (RULES): inbox 1 024; updates 1 024; file-operation queue 1 024 (past it the operation fails); outgoing bytes per socket or DataChannel 16 MiB (past it the socket closes or the frame is dropped); pending remote candidates 200 (newer ones dropped); control lines 8. The server's signaling caps are kept on the client side.
+- **Logging** (RULES): the CLI prints notice names, the transport, the safety number and counts, never a room ID, key, token or file name. `Debug` on transport types shows lengths or `***` for signaling text (SDP, candidates, the token), chat text, the Pro token and the Tor isolation value; two tests check this. The CLI's options have no `Debug` (the link holds the key).
+- **Defect the gate found:** a CLI that exited after a direct transfer dropped its peer connection unclosed. The page kept the "tunnel still up" state until ICE consent expired, and the next pairing in that room waited. `Room::close` now closes each connection (at most 3 s) before signaling. The direct test then passed 3 runs of 3, and the whole file 2 runs of 2.
+- **Tests:**
+  - **Rust:** 118 in the workspace. transport 10 (endpoint, SOCKS exchange and isolation, refusals, relay queue cap, ICE filter, signaling budget, two `Debug` checks). cli 10 (arguments, control lines, safe names, part file commit and discard, exact reads, usage, refused links, `link`).
+  - **Interop:** `node --test test/interop/desktop.mjs`, 13 tests, all passing. They cover direct, relay, Hide my IP with and without Pro, Tor through the SOCKS double, no UDP in Tor mode, onion refusal, the budget running out mid-file, `full`, `relay-busy`, a peer leaving during the handshake, mid-room Hide my IP and Tor, and the recorder's frame parser. CI runs them in the new `interop` job of `desktop.yml`.
+- **Not done:** the CLI ↔ Android run. It needs the Android SDK, whose installation was declined here. PLAN D2 "As built" says what it takes.
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 118/118 PASS, purity gate and self-test PASS, `cargo deny check` PASS.
+  - `node --test test/interop/desktop.mjs` 13/13 PASS.
+  - `android/` was not touched.
