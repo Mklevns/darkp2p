@@ -48,7 +48,10 @@ public fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256
  */
 public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
     private val repo = File(System.getProperty("darkp2p.repo") ?: error("darkp2p.repo is not set"))
-    private val process = ProcessBuilder("node", "test/interop/peer.mjs").directory(repo).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    private val process = ProcessBuilder("node", "test/interop/peer.mjs").directory(repo).start()
+
+    /** The last [STDERR_LINES] lines Node wrote to stderr, for the error when it fails. */
+    private val stderrTail = ArrayDeque<String>()
     private val writer = process.outputStream.bufferedWriter()
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonValue.Obj>>()
     private val ready = CompletableFuture<Unit>()
@@ -57,15 +60,46 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
 
     init {
         Thread {
+            process.errorStream.bufferedReader().forEachLine { line ->
+                System.err.println(line)
+                synchronized(stderrTail) {
+                    if (stderrTail.size == STDERR_LINES) stderrTail.removeFirst()
+                    stderrTail.addLast(line)
+                }
+            }
+        }.apply { isDaemon = true }.start()
+        Thread {
             process.inputStream.bufferedReader().forEachLine { line ->
                 val msg = runCatching { Json.parse(line) as JsonValue.Obj }.getOrNull() ?: return@forEachLine
                 if (msg["event"] != null) ready.complete(Unit)
                 msg["req"]?.safeIntegerOrNull?.let { pending.remove(it)?.complete(msg) }
             }
-            pending.values.forEach { it.completeExceptionally(IllegalStateException("the web side exited")) }
+            // stdout closed: Node exited. Whoever waits learns it now, with the reason.
+            val exited = IllegalStateException(failure("the web side exited"))
+            ready.completeExceptionally(exited)
+            pending.values.forEach { it.completeExceptionally(exited) }
         }.apply { isDaemon = true }.start()
-        ready.get(20, TimeUnit.SECONDS)
-        port = call("start", "env" to JsonValue.Obj(env.mapValues { Json.str(it.value) })).int("port")
+        port = try {
+            await(ready, START_TIMEOUT_S, "the web side to start")
+            call("start", "env" to JsonValue.Obj(env.mapValues { Json.str(it.value) })).int("port")
+        } catch (e: Throwable) {
+            process.destroyForcibly() // no one holds this WebSide to close it
+            throw e
+        }
+    }
+
+    private fun failure(what: String): String {
+        val code = runCatching { process.waitFor(1, TimeUnit.SECONDS); process.exitValue() }.getOrNull()
+        val tail = synchronized(stderrTail) { stderrTail.joinToString("\n") }
+        return "$what${code?.let { " (exit code $it)" } ?: ""}" + if (tail.isEmpty()) "" else "; Node's stderr ends:\n$tail"
+    }
+
+    private fun <T> await(future: CompletableFuture<T>, timeoutS: Long, what: String): T = try {
+        future.get(timeoutS, TimeUnit.SECONDS)
+    } catch (e: java.util.concurrent.TimeoutException) {
+        throw AssertionError(failure("timed out after $timeoutS s waiting for $what"), e)
+    } catch (e: java.util.concurrent.ExecutionException) {
+        throw e.cause ?: e
     }
 
     fun call(cmd: String, vararg fields: Pair<String, JsonValue>, timeoutS: Long = 60): JsonValue.Obj {
@@ -78,7 +112,7 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
             writer.newLine()
             writer.flush()
         }
-        val reply = future.get(timeoutS, TimeUnit.SECONDS)
+        val reply = await(future, timeoutS, "the reply to $cmd")
         check(reply["ok"] == JsonValue.Bool(true)) { "$cmd failed: ${reply["error"]?.stringOrNull}" }
         return reply
     }
@@ -96,6 +130,12 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
     override fun close() {
         runCatching { writer.close() } // stdin EOF: the web side stops its server and exits
         if (!process.waitFor(10, TimeUnit.SECONDS)) process.destroyForcibly()
+    }
+
+    private companion object {
+        /** Node's start-up on a busy CI runner, where 20 s was sometimes not enough. */
+        const val START_TIMEOUT_S = 60L
+        const val STDERR_LINES = 40
     }
 }
 
