@@ -88,12 +88,17 @@ fun AppUi(vm: RoomViewModel, prefs: Prefs, locked: Boolean, onUnlock: () -> Unit
                 }
             }
 
-            vm.confirm?.let { link ->
+            vm.confirm?.let { request ->
+                val host = request.link.origin.substringAfter("://")
                 AlertDialog(
                     onDismissRequest = { vm.confirmJoin(false) },
-                    title = { Text(stringResource(R.string.confirm_host_title)) },
-                    text = { Text(stringResource(R.string.confirm_host_text, link.origin.substringAfter("://"))) },
-                    confirmButton = { TextButton(onClick = { vm.confirmJoin(true) }) { Text(stringResource(R.string.confirm_host_ok)) } },
+                    title = { Text(stringResource(if (request.otherServer) R.string.confirm_host_title else R.string.confirm_link_title)) },
+                    text = { Text(stringResource(if (request.otherServer) R.string.confirm_host_text else R.string.confirm_link_text, host)) },
+                    confirmButton = {
+                        TextButton(onClick = { vm.confirmJoin(true) }) {
+                            Text(stringResource(if (request.otherServer) R.string.confirm_host_ok else R.string.confirm_link_ok))
+                        }
+                    },
                     dismissButton = { TextButton(onClick = { vm.confirmJoin(false) }) { Text(stringResource(R.string.cancel)) } },
                 )
             }

@@ -37,6 +37,13 @@ import java.security.SecureRandom
 
 enum class Screen { HOME, ROOM, SETTINGS, PRO, SCANNER, DROP }
 
+/**
+ * A room link waiting for the user's yes. [otherServer]: the link is for a server
+ * other than the default one. Otherwise it came from another app, which must not
+ * be able to put the user in a room of its choosing without asking.
+ */
+data class JoinRequest(val link: RoomLink, val otherServer: Boolean)
+
 /** The app's state above any one screen: which room is open, what is waiting to be sent, what the Pro screen shows. */
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
     val graph: AppGraph = (app as DarkP2PApp).graph
@@ -50,8 +57,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** A message for the user (a string resource), shown once. */
     var message by mutableStateOf<Int?>(null)
 
-    /** A link to a server other than the default one, waiting for the user's yes. */
-    var confirm by mutableStateOf<RoomLink?>(null)
+    /** A link waiting for the user's yes: one for another server, or one another app opened. */
+    var confirm by mutableStateOf<JoinRequest?>(null)
         private set
 
     var link by mutableStateOf<RoomLink?>(null)
@@ -63,7 +70,11 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** What happened in the room, newest last: (text, file name or null). */
     val activity = mutableStateListOf<Pair<Int, String?>>()
 
-    /** Files shared into the app before a room was open. Opened already, so they stay readable. */
+    /**
+     * Files another app shared, opened already so they stay readable. They go to
+     * a room only when the user says so ([sendWaitingShares]): an app cannot send
+     * files anywhere by sharing them. At most [MAX_WAITING_SHARES].
+     */
     val waitingShares = mutableStateListOf<FileSource>()
 
     // ---- Pro ----
@@ -112,13 +123,18 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Links ----
 
-    /** Acts on a link, a scanned code or pasted text. Returns false if it was none of those. */
-    fun open(text: String?): Boolean {
+    /**
+     * Acts on a link, a scanned code or pasted text. Returns false if it was none of those.
+     *
+     * [fromOtherApp]: the link came in an intent, which any app on the device can
+     * send. Its room is then joined only once the user says yes.
+     */
+    fun open(text: String?, fromOtherApp: Boolean = false): Boolean {
         val intakes = LinkIntake.parse(text)
         for (intake in intakes) {
             when (intake) {
                 is Intake.PaymentReturn -> onPaymentId(intake.paymentId)
-                is Intake.Room -> if (intake.trusted) join(intake.link) else confirm = intake.link
+                is Intake.Room -> if (intake.trusted && !fromOtherApp) join(intake.link) else confirm = JoinRequest(intake.link, otherServer = !intake.trusted)
                 Intake.Nothing -> Unit
             }
         }
@@ -128,7 +144,7 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     fun confirmJoin(yes: Boolean) {
         val pending = confirm
         confirm = null
-        if (yes && pending != null) join(pending)
+        if (yes && pending != null) join(pending.link)
     }
 
     fun createRoom() = join(RoomLink.generate(DEFAULT_ORIGIN, SecureRandom()))
@@ -197,7 +213,6 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
                     // The service left the room by itself (idle, or Android's time limit).
                     launch { svc.controller.first { it !== room }.let { onRoomGone() } }
                 }
-                waitingShares.toList().also { waitingShares.clear() }.forEach(room::enqueue)
                 refreshPro()
             } finally {
                 joining = false
@@ -237,19 +252,37 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.HOME
     }
 
-    /** Files picked or shared. Each is opened now; with no room open they wait for one. */
-    fun send(uris: List<Uri>) {
+    /**
+     * Files to send. Each is opened now. Files the user picked in the app go to the
+     * open room; files [fromOtherApp] wait in [waitingShares] until the user sends them.
+     */
+    fun send(uris: List<Uri>, fromOtherApp: Boolean = false) {
         viewModelScope.launch {
             for (uri in uris) {
+                val room = _controller.value
+                if ((fromOtherApp || room == null) && waitingShares.size >= MAX_WAITING_SHARES) {
+                    message = R.string.shared_too_many
+                    break
+                }
                 val source = runCatching { graph.store.source(uri) }.getOrNull()
                 if (source == null) {
                     log(R.string.notice_open_failed, uri.lastPathSegment?.takeLast(40))
                     continue
                 }
-                val room = _controller.value
-                if (room != null) room.enqueue(source) else waitingShares += source
+                if (room != null && !fromOtherApp) room.enqueue(source) else waitingShares += source
             }
         }
+    }
+
+    /** The user said yes: the shared files go to the open room, in the order they came. */
+    fun sendWaitingShares() {
+        val room = _controller.value ?: return
+        waitingShares.toList().also { waitingShares.clear() }.forEach(room::enqueue)
+    }
+
+    /** The user said no: the shared files are let go and never sent. */
+    fun discardWaitingShares() {
+        waitingShares.toList().also { waitingShares.clear() }.forEach { runCatching { it.close() } }
     }
 
     fun accept(target: SaveTarget) = _controller.value?.accept(target)
@@ -357,5 +390,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         connection = null
         service = null
         waitingShares.forEach { runCatching { it.close() } }
+    }
+
+    companion object {
+        /** Shared files that can wait for the user's yes at once; more are refused. */
+        const val MAX_WAITING_SHARES = 50
     }
 }

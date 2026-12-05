@@ -883,6 +883,7 @@ Each item names the control and how it is verified. **[T]** = automated test, **
 ### 5.4 Intents, App Links, clipboard, screen, notifications
 
 - [ ] Exported components: `MainActivity` (launcher + App Link), `ShareActivity` (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`, `*/*`). Service, receivers and the WorkManager provider are not exported. **[R]**
+- [ ] Intake from intents (links and shares) waits for the app lock; a link from an intent always asks before joining; shared files wait for the user's "Send" and only other apps' `content://` URIs are opened (`SendableUris`). **[T]**
 - [ ] Link intake runs `RoomLink.parse` (strict regexes) on `intent.data`; the fragment is removed from the Activity's stored intent after parsing (`setIntent(Intent(...))`) so it is not resurrected in recents or crash dumps. **[T]**
 - [ ] App Links: `autoVerify="true"` for `https://darkp2p.com/` in `full` **release** builds only, once `assetlinks.json` exists (§8 D1). Debug builds use the "Open with" chooser, paste and QR. Note: verification makes the **system** fetch `darkp2p.com` over clearnet at install time; the `libre` flavor ships without `autoVerify` for users who consider that a leak. **[R]**
 - [ ] Clipboard: share link copied with `ClipDescription.EXTRA_IS_SENSITIVE` (API 33+) and auto-cleared after 60 s (`clearPrimaryClip`) if still ours. **[T]**

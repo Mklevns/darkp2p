@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -112,6 +113,21 @@ fun RoomScreen(vm: RoomViewModel, room: RoomController, prefs: Prefs, modifier: 
                 }
                 if (state == RoomState.RelayIdle) Button(onClick = room::resumeRelay) { Text(stringResource(R.string.room_resume)) }
                 if (state is RoomState.Interrupted && state.canReconnect) Button(onClick = room::reconnect) { Text(stringResource(R.string.room_reconnect)) }
+            }
+        }
+
+        // ---- Files another app shared: sent only on the user's yes ----
+        val shared = vm.waitingShares.size
+        if (shared > 0) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(pluralStringResource(R.plurals.room_shared_waiting, shared, shared), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.room_shared_note), style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = vm::sendWaitingShares) { Text(stringResource(R.string.room_shared_send)) }
+                        OutlinedButton(onClick = vm::discardWaitingShares) { Text(stringResource(R.string.shared_discard)) }
+                    }
+                }
             }
         }
 
