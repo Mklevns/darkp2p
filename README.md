@@ -556,7 +556,7 @@ Workflows have read-only tokens by default, and every action and image is pinned
    ```
 3. `.github/workflows/release.yml` checks that the tag matches `package.json` and that the tagged commit is on `main`, runs the tests, pushes the server image to `ghcr.io/<owner>/darkp2p:X.Y.Z` (and `:latest` when it is the highest version tag), and creates a GitHub release whose notes give the image digest and the CSP hash of the page's inline script. After the first release, check the package's visibility under the repository's *Packages*: a new GHCR package can start private, and only a public one can be pulled without logging in.
 
-Releases run one at a time in the `release` environment. To require an approval before anything is published, add a reviewer under *Settings → Environments → release*; to stop others from creating `v*` tags, add a tag ruleset under *Settings → Rules*.
+Releases run in the `release` environment. To require an approval before anything is published, add a reviewer under *Settings → Environments → release*; to stop others from creating `v*` tags, add a tag ruleset under *Settings → Rules*.
 
 The CSP hash lets anyone check that the page a server sends is the released one: compare the `'sha256-…'` in the release notes with the `Content-Security-Policy` header of the live site, or recompute it from a checkout with `node scripts/page-hash.mjs`. A self-hosted install can pin the published image by digest instead of building it.
 

@@ -112,6 +112,8 @@ restore() {
     mkdir \"\$stage\"
     tar -C \"\$stage\" -xf -
     for f in ${FILES[*]}; do test -s \"\$stage/\$f\"; done
+    # tor writes hostname itself from the secret key it loads; checked below.
+    rm \"\$stage/hostname\"
     chmod 600 \"\$stage\"/*
     rm -rf $DIR.prev
     if [ -d $DIR ]; then mv $DIR $DIR.prev; fi
@@ -119,7 +121,8 @@ restore() {
   " < "$in"
   trap - EXIT
   compose up -d tor
-  # tor writes hostname from the secret key it loaded: it must be the archive's.
+  # The staged hostname was removed: this is the one tor wrote from the secret
+  # key it loaded, and it must be the archive's.
   local now="" i
   for i in $(seq 1 15); do
     now=$(compose exec -T tor cat "$DIR/hostname" 2>/dev/null || true)

@@ -386,4 +386,7 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
     - `QrCodes.decode` now falls back to `QRCodeMultiReader`, which tries the other combinations of finder patterns. That also helps camera scans.
     - The test keeps a random link and adds two links that the single-code reader alone misreads.
     - Checked by compiling `QrCodes.kt` with Kotlin 2.4.21 against ZXing 3.5.4 here: 0 failures in 2,002 links, including those two. A blank picture still reads as null.
+- **Copilot follow-up (2 comments):**
+  - **Restore hostname:** restore now deletes the staged `hostname`, so the final check reads the one tor writes from the secret key it loaded, not the archive's copy. Checked against a stand-in that, like tor, writes `hostname` from the key it holds. A matching archive restores. A mismatched one is reported, with the old keys left in `hidden_service.prev`, and tor keeps running.
+  - **Release queue:** the `concurrency` group is gone, because a group keeps only one pending run and a third tag would have dropped the waiting one. The build pushes only the version tag. A last step fetches the tags again and moves `:latest` (with `buildx imagetools create`) only if this is still the highest version.
 

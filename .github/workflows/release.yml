@@ -10,11 +10,6 @@ on:
 permissions:
   contents: read
 
-# One release at a time, so that two tags pushed together cannot race for :latest.
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -70,11 +65,7 @@ jobs:
         run: |
           name="ghcr.io/${OWNER,,}/darkp2p"
           echo "name=$name" >> "$GITHUB_OUTPUT"
-          # :latest moves only for the highest version, so a re-run or a late
-          # patch release of an older line never takes it back.
-          newest=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
           tags="$name:${TAG#v}"
-          if [ "$TAG" = "$newest" ]; then tags="$tags,$name:latest"; fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
       - name: Set up Buildx
@@ -98,6 +89,23 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.ref_name }}
+
+      # :latest moves only for the highest version. The tags are fetched again
+      # here, just before moving it, so a release that started before a newer
+      # tag was pushed, or a re-run of an old one, never takes :latest back.
+      - name: Move :latest if this is the newest release
+        env:
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          git fetch --quiet --force --tags origin
+          newest=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+          if [ "$TAG" = "$newest" ]; then
+            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          else
+            echo "$newest is newer than $TAG: :latest stays where it is"
+          fi
 
       - name: Create release
         env:
