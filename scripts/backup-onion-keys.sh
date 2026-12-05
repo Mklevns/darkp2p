@@ -9,8 +9,9 @@
 # written with mode 0600; keep it offline or encrypted, never in the repository.
 #
 # Run from anywhere on the server; the script uses the repository's
-# docker-compose.yml and .env. restore stops tor, replaces the keys and starts
-# tor again, so the address changes to the one in the archive.
+# docker-compose.yml and .env. restore stops tor, swaps the keys in (the
+# replaced ones are kept as hidden_service.prev in the volume) and starts tor
+# again, whether or not the swap succeeded.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,12 +21,20 @@ compose() {
   docker compose --project-directory "$ROOT" -f "$ROOT/docker-compose.yml" "$@"
 }
 
-DIR=/var/lib/tor/hidden_service
+BASE=/var/lib/tor
+DIR=$BASE/hidden_service
 FILES=(hostname hs_ed25519_public_key hs_ed25519_secret_key)
 
 usage() {
   sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
+}
+
+# One backup or restore at a time on this machine.
+lock() {
+  command -v flock >/dev/null || return 0
+  exec 9>"${TMPDIR:-/tmp}/darkp2p-onion-keys.lock"
+  flock -n 9 || { echo "another backup or restore is running" >&2; exit 1; }
 }
 
 backup() {
@@ -35,23 +44,25 @@ backup() {
     exit 1
   fi
   umask 077
-  local tmp="$out.partial"
-  trap 'rm -f "$tmp"' EXIT
+  # Global, not local: the EXIT trap runs after this function has returned.
+  TMP_ARCHIVE=$(mktemp "$out.XXXXXX")
+  trap 'rm -f "$TMP_ARCHIVE"' EXIT
+  local tmp=$TMP_ARCHIVE
   # The image runs as the tor user, which owns the keys.
   compose run --rm --no-deps -T --entrypoint tar tor \
     -C "$DIR" -cf - "${FILES[@]}" > "$tmp"
   check_archive "$tmp"
   chmod 600 "$tmp"
-  mv "$tmp" "$out"
-  trap - EXIT
+  # A hard link publishes the whole file at once and fails if $out appeared meanwhile.
+  ln "$tmp" "$out" 2>/dev/null || { echo "refusing to overwrite $out" >&2; exit 1; }
   echo "wrote $out ($(tar -xOf "$out" hostname))"
 }
 
-# Only the three expected regular files, nothing else.
+# Exactly the three expected regular files, a v3 hostname, and a public key
+# that is the one the hostname encodes (so keys and hostname come from one service).
 check_archive() {
-  local listing
-  listing=$(tar -tvf "$1") || { echo "$1 is not a tar archive" >&2; exit 1; }
-  local names
+  local listing names host
+  listing=$(tar -tvf "$1" 2>/dev/null) || { echo "$1 is not a tar archive" >&2; exit 1; }
   names=$(tar -tf "$1" | sort | tr '\n' ' ')
   if [ "$names" != "hostname hs_ed25519_public_key hs_ed25519_secret_key " ]; then
     echo "$1 must hold exactly: ${FILES[*]}" >&2
@@ -61,9 +72,21 @@ check_archive() {
     echo "$1 holds something other than regular files" >&2
     exit 1
   fi
-  if ! tar -xOf "$1" hostname | grep -Eq '^[a-z2-7]{56}\.onion$'; then
+  host=$(tar -xOf "$1" hostname)
+  if ! printf '%s\n' "$host" | grep -Eq '^[a-z2-7]{56}\.onion$'; then
     echo "$1 has no valid v3 onion hostname" >&2
     exit 1
+  fi
+  # A v3 address is base32(public key || checksum || version); the key file
+  # is a 32-byte header followed by the 32-byte key.
+  if command -v base32 >/dev/null && command -v od >/dev/null; then
+    local from_host from_file
+    from_host=$(printf '%s' "${host%.onion}" | tr 'a-z' 'A-Z' | base32 -d 2>/dev/null | head -c 32 | od -An -tx1 | tr -d ' \n')
+    from_file=$(tar -xOf "$1" hs_ed25519_public_key | tail -c 32 | od -An -tx1 | tr -d ' \n')
+    if [ "${#from_host}" -ne 64 ] || [ "$from_host" != "$from_file" ]; then
+      echo "$1: hostname and hs_ed25519_public_key belong to different services" >&2
+      exit 1
+    fi
   fi
 }
 
@@ -72,23 +95,47 @@ restore() {
   [ -n "$in" ] || usage
   [ -f "$in" ] || { echo "no such file: $in" >&2; exit 1; }
   check_archive "$in"
+  local host
+  host=$(tar -xOf "$in" hostname)
   compose stop tor
-  # As root, so that ownership and modes can be set whatever the volume's state.
-  compose run --rm --no-deps -T --user root --entrypoint sh tor -c "
+  # From here on, start tor again however this ends.
+  trap 'compose up -d tor' EXIT
+  # As the tor user, which owns the volume: the compose service drops every
+  # capability, so root in it could neither chown nor enter tor's 0700 directory.
+  # The keys go to a staging directory first; the live one is swapped only
+  # once they are all in place, and the old one is kept as hidden_service.prev.
+  compose run --rm --no-deps -T --entrypoint sh tor -c "
     set -e
-    mkdir -p $DIR
-    rm -f $DIR/hs_ed25519_secret_key $DIR/hs_ed25519_public_key $DIR/hostname
-    tar -C $DIR -xf -
-    chown -R tor:tor /var/lib/tor
-    chmod 700 /var/lib/tor $DIR
-    chmod 600 $DIR/hs_ed25519_secret_key $DIR/hs_ed25519_public_key $DIR/hostname
+    umask 077
+    stage=$BASE/.restore
+    rm -rf \"\$stage\"
+    mkdir \"\$stage\"
+    tar -C \"\$stage\" -xf -
+    for f in ${FILES[*]}; do test -s \"\$stage/\$f\"; done
+    chmod 600 \"\$stage\"/*
+    rm -rf $DIR.prev
+    if [ -d $DIR ]; then mv $DIR $DIR.prev; fi
+    mv \"\$stage\" $DIR
   " < "$in"
+  trap - EXIT
   compose up -d tor
-  echo "restored $(tar -xOf "$in" hostname); set ONION_HOST to it in .env if it changed"
+  # tor writes hostname from the secret key it loaded: it must be the archive's.
+  local now="" i
+  for i in $(seq 1 15); do
+    now=$(compose exec -T tor cat "$DIR/hostname" 2>/dev/null || true)
+    [ "$now" = "$host" ] && break
+    sleep 1
+  done
+  if [ "$now" != "$host" ]; then
+    echo "tor is serving '${now:-nothing}', not $host: the secret key does not match." >&2
+    echo "The previous keys are in $DIR.prev in the tor_data volume." >&2
+    exit 1
+  fi
+  echo "restored $host; set ONION_HOST to it in .env if it changed"
 }
 
 case "${1:-}" in
-  backup) shift; backup "$@" ;;
-  restore) shift; restore "$@" ;;
+  backup) shift; lock; backup "$@" ;;
+  restore) shift; lock; restore "$@" ;;
   *) usage ;;
 esac

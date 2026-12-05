@@ -255,7 +255,7 @@ All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`
 | `TURN_TTL` | `3600` | Lifetime of TURN credentials in seconds (60–86400). |
 | `STUN_URLS` | empty | Comma-separated `stun:`/`stuns:` URLs that override the STUN server. Without it and without `TURN_HOST`, the page falls back to `stun.l.google.com` (with a warning). |
 | `PRO_TOKEN_SECRET` | empty | HMAC key for Pro tokens. Without it, Pro is disabled. Required if `NOWPAYMENTS_API_KEY` is set. |
-| `PRO_TOKEN_SECRET_PREVIOUS` | empty | The secret before the last rotation. Tokens it signed stay valid until they expire; new tokens always use `PRO_TOKEN_SECRET`. Remove it once the longest tier (30 days) has passed. |
+| `PRO_TOKEN_SECRET_PREVIOUS` | empty | The secret before the last rotation. Tokens it signed stay valid until they expire; new tokens always use `PRO_TOKEN_SECRET`. Keep it until `PRO_TOKEN_DAYS` (the longest tier) have passed since the rotation; removing it earlier ends the tokens it signed. Rotating again within that time does the same for the tokens of the secret it replaces. |
 | `PRO_TOKEN_DAYS` | `30` | Lifetime of the `pro-30d` tier, in days (1–3650). `pro-1d` is always 1 day. |
 | `CLAIM_TTL_HOURS` | `48` | How long a paid token can be claimed (1–168), counted from when the payment settled. See **Pro payments and claims**. |
 | `NOWPAYMENTS_API_KEY` | empty | Enables checkout (`POST /api/checkout`), the IPN webhook (`POST /webhook/nowpayments`) and payment lookups. Without it the checkout buttons are hidden. |
@@ -281,7 +281,7 @@ All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`
 | `HEARTBEAT_MS` | `30000` | WebSocket ping interval (1000–300000). |
 | `JOIN_TIMEOUT_MS` | `15000` | A WebSocket that has sent no `join` by then is closed with `1008 join-timeout` (1000–120000). Any `join` counts, including one answered with `full` or `invalid-room`. |
 | `SWEEP_MS` | `300000` | Interval of the cleanup sweep and of the stats line (1000–3600000). |
-| `DRAIN_MS` | `10000` | On `SIGTERM`, new connections are refused and each room is closed at a random moment within this time, with `1012 Server restarting`, so clients reconnect spread out; anything left is cut off 5 s later (0–120000). Compose's `stop_grace_period` (30 s) must cover both. |
+| `DRAIN_MS` | `10000` | On `SIGTERM`, new connections are refused and each room is closed at a random moment within this time, with `1012 Server restarting`, so clients reconnect spread out; anything left is cut off 5 s later (0–120000). Compose's `stop_grace_period` (30 s) must cover both: above `25000`, raise it in `docker-compose.yml` to at least `DRAIN_MS` + 5 s, or Docker kills the server mid-drain. |
 | `METRICS_PORT` | `0` (off) | Serves `GET /metrics` (Prometheus text, aggregate counters only) on `127.0.0.1` at this port, never on a public listener. In compose: `docker compose exec darkp2p wget -qO- http://127.0.0.1:<port>/metrics`. Must differ from `PORT` and `ONION_PORT`. |
 
 Every `SWEEP_MS` the server logs one counters-only line:
@@ -348,7 +348,7 @@ After the window, `/api/claim` returns `404`. Logs never contain payment, invoic
 
 **Token format.** `v2.<key ID>.<expiry>.<signature>`: the key ID is the first 8 hex digits of `HMAC-SHA256(secret, "darkp2p/pro-token/key-id")` and names the secret without revealing it; the expiry is Unix seconds; the signature is the hex `HMAC-SHA256(secret, "v2.<key ID>.<expiry>")`. Case and surrounding spaces do not matter.
 
-**Rotating the secret.** Move the old value to `PRO_TOKEN_SECRET_PREVIOUS`, set a new `PRO_TOKEN_SECRET`, and restart. Tokens already sold keep working until they expire, new ones are signed with the new secret, and after 30 days the previous secret can be removed. There is no revocation list: a leaked token stays valid until its expiry, unless the secret is rotated and the previous one dropped at once, which ends every token sold so far.
+**Rotating the secret.** Move the old value to `PRO_TOKEN_SECRET_PREVIOUS`, set a new `PRO_TOKEN_SECRET`, and restart. Tokens already sold keep working until they expire, new ones are signed with the new secret, and once `PRO_TOKEN_DAYS` (30 by default) have passed the previous secret can be removed. Only one previous secret is kept, so do not rotate twice within that time unless the tokens signed by the oldest secret should end. There is no revocation list: a leaked token stays valid until its expiry, unless the secret is rotated and the previous one dropped at once, which ends every token sold so far.
 
 ---
 
@@ -478,7 +478,7 @@ To restore on a new server or after the volume was lost, with the repository and
 scripts/backup-onion-keys.sh restore onion-keys-<date>.tar
 ```
 
-It checks that the archive holds exactly those three files and a valid v3 hostname, stops `tor`, writes the keys into the volume owned by `tor` with modes 700/600, and starts `tor` again. Check that `ONION_HOST` in `.env` matches the printed hostname, and recreate `darkp2p` if you changed it (then restart `tor`, as above).
+It checks that the archive holds exactly those three files, and that the hostname is the one the public key gives. It then stops `tor`, unpacks the keys into a staging directory in the volume as the `tor` user (mode 600), swaps that in for `hidden_service` (the replaced keys stay in `hidden_service.prev`), and starts `tor` again, also if a step failed. Last, it checks that tor serves the archive's hostname. `backup` and `restore` refuse to run while another one is running. Check that `ONION_HOST` in `.env` matches the printed hostname, and recreate `darkp2p` if you changed it (then restart `tor`, as above).
 
 ### 3c. Manual checks on the server
 
@@ -501,7 +501,7 @@ These changes need action on a server deployed before them:
 2. **tor image:** tor now runs as the unprivileged `tor` user from a pinned image (`tor/Dockerfile`). Keys created by the old root-run container are root-owned, so hand the volume over **once** before starting the new image, or tor refuses the keys and the `.onion` address is lost:
    ```bash
    docker compose build tor
-   docker compose run --rm --no-deps --user root --entrypoint chown tor -R tor:tor /var/lib/tor
+   docker compose run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --entrypoint chown tor -R tor:tor /var/lib/tor
    docker compose up -d
    ```
 3. **tor package pin:** `tor/Dockerfile` pins `tor=0.4.9.17-r0` from Alpine 3.23. If `docker compose build tor` reports the version as unavailable, Alpine has moved on: bump the pin to the version listed at https://pkgs.alpinelinux.org/packages?name=tor&branch=v3.23.
@@ -554,7 +554,9 @@ Workflows have read-only tokens by default, and every action and image is pinned
    git tag -a vX.Y.Z -m vX.Y.Z
    git push origin vX.Y.Z
    ```
-3. `.github/workflows/release.yml` checks that the tag matches `package.json`, runs the tests, pushes the server image to `ghcr.io/<owner>/darkp2p:X.Y.Z` (and `:latest`), and creates a GitHub release whose notes give the image digest and the CSP hash of the page's inline script. After the first release, check the package's visibility under the repository's *Packages*: a new GHCR package can start private, and only a public one can be pulled without logging in.
+3. `.github/workflows/release.yml` checks that the tag matches `package.json` and that the tagged commit is on `main`, runs the tests, pushes the server image to `ghcr.io/<owner>/darkp2p:X.Y.Z` (and `:latest` when it is the highest version tag), and creates a GitHub release whose notes give the image digest and the CSP hash of the page's inline script. After the first release, check the package's visibility under the repository's *Packages*: a new GHCR package can start private, and only a public one can be pulled without logging in.
+
+Releases run one at a time in the `release` environment. To require an approval before anything is published, add a reviewer under *Settings → Environments → release*; to stop others from creating `v*` tags, add a tag ruleset under *Settings → Rules*.
 
 The CSP hash lets anyone check that the page a server sends is the released one: compare the `'sha256-…'` in the release notes with the `Content-Security-Policy` header of the live site, or recompute it from a checkout with `node scripts/page-hash.mjs`. A self-hosted install can pin the published image by digest instead of building it.
 

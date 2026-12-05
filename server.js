@@ -704,13 +704,15 @@ function connState(key, now, keep) {
   let state = ipState.get(key);
   if (!state) {
     if (ipState.size >= MAX_TRACKED_CLIENTS) {
-      // Map order is insertion order: drop the oldest bucket with no open socket.
+      // Drop the oldest bucket with no open socket, preferring one whose window
+      // is also empty, so that a live window count is reset only as a last resort.
+      let victim = null;
       for (const [k, st] of ipState) {
-        if (st.active === 0 && !keep.has(k)) {
-          ipState.delete(k);
-          break;
-        }
+        if (st.active !== 0 || keep.has(k)) continue;
+        if (!st.timestamps.some((t) => now - t < CONN_WINDOW_MS)) { victim = k; break; }
+        if (victim === null) victim = k;
       }
+      if (victim !== null) ipState.delete(victim);
     }
     state = { active: 0, timestamps: [] };
     ipState.set(key, state);
@@ -744,19 +746,32 @@ function releaseConnection(client) {
   }
 }
 
-// One fixed window per client bucket. The map is capped: the oldest bucket is
-// evicted first (insertion order), so a flood of new clients cannot grow it.
-function allowInWindow(hits, key, max, windowMs, maxClients) {
+// ==BEGIN darkp2p-limiter== (test/limiter.test.mjs runs this block on its own)
+// Fixed windows, one per client bucket. The map is capped. Every bucket in a
+// map has the same window length, so insertion order is expiry order: only
+// buckets whose window has ended are evicted, oldest first. When the map is
+// full of live windows a new bucket is refused, rather than resetting another
+// client's (or the shared onion) count.
+//
+// [buckets] are [key, max] pairs that must all have room; only then is each
+// one charged, so a request refused by one bucket costs nothing in the others.
+function allowInWindows(hits, buckets, windowMs, maxClients) {
   const now = Date.now();
-  const entry = hits.get(key);
-  if (!entry || entry.resetAt <= now) {
-    hits.delete(key);
-    while (hits.size >= maxClients) hits.delete(hits.keys().next().value);
-    hits.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
+  const live = buckets.map(([key]) => {
+    const entry = hits.get(key);
+    return entry && entry.resetAt > now ? entry : null;
+  });
+  if (buckets.some(([, max], i) => live[i] && live[i].count >= max)) return false;
+  buckets.forEach(([key], i) => { if (!live[i]) hits.delete(key); });
+  for (let need = hits.size + live.filter((e) => !e).length - maxClients; need > 0; need--) {
+    const [oldKey, oldest] = hits.entries().next().value;
+    if (oldest.resetAt > now) return false;
+    hits.delete(oldKey);
   }
-  if (entry.count >= max) return false;
-  entry.count += 1;
+  buckets.forEach(([key], i) => {
+    if (live[i]) live[i].count += 1;
+    else hits.set(key, { count: 1, resetAt: now + windowMs });
+  });
   return true;
 }
 
@@ -764,10 +779,11 @@ function allowInWindow(hits, key, max, windowMs, maxClients) {
 // same, and also draws on the onion clients' shared limit; an onion client
 // with no known circuit is that shared bucket.
 function allowClient(hits, { key, isOnion }, max, onionMax, windowMs, maxClients) {
-  if (!isOnion) return allowInWindow(hits, key, max, windowMs, maxClients);
-  if (key !== 'onion' && !allowInWindow(hits, key, max, windowMs, maxClients)) return false;
-  return allowInWindow(hits, 'onion', onionMax, windowMs, maxClients);
+  const buckets = !isOnion ? [[key, max]] : key === 'onion' ? [['onion', onionMax]] : [[key, max], ['onion', onionMax]];
+  return allowInWindows(hits, buckets, windowMs, maxClients);
 }
+
+// ==END darkp2p-limiter==
 
 function allowClaim(client) {
   return allowClient(claimHits, client, MAX_CLAIMS_PER_WINDOW, MAX_ONION_CLAIMS_PER_WINDOW, CLAIM_WINDOW_MS, MAX_CLAIM_CLIENTS);
@@ -794,6 +810,11 @@ const proTokenKeyId = (secret) => crypto.createHmac('sha256', secret).update('da
 const PRO_TOKEN_KEYS = new Map(
   [PRO_TOKEN_SECRET, PRO_TOKEN_SECRET_PREVIOUS].filter(Boolean).map((secret) => [proTokenKeyId(secret), secret])
 );
+// Two different secrets with the same 32-bit key ID (about 1 in 4 billion):
+// the previous one would shadow the current one and new tokens would fail.
+if (PRO_TOKEN_SECRET_PREVIOUS && PRO_TOKEN_KEYS.size < 2) {
+  fatal('PRO_TOKEN_SECRET_PREVIOUS has the same key ID as PRO_TOKEN_SECRET; generate a new PRO_TOKEN_SECRET');
+}
 
 function mintProTokenAt(expUnix) {
   const body = `v2.${proTokenKeyId(PRO_TOKEN_SECRET)}.${expUnix}`;
@@ -1925,7 +1946,18 @@ function usageOf(key, now, create) {
   let u = relayUsage.get(key);
   if (!u) {
     if (!create) return null;
-    while (relayUsage.size >= MAX_TRACKED_CLIENTS) relayUsage.delete(relayUsage.keys().next().value);
+    if (relayUsage.size >= MAX_TRACKED_CLIENTS) {
+      // Drop a bucket whose window has emptied if there is one, else the oldest.
+      // Refusing instead would let one holder of many addresses (an IPv6 /48
+      // has 65,536 /64s) deny free relay to everyone for a whole window; the
+      // per-room cap and the relay-room limits still apply to an evicted bucket.
+      const hour = Math.floor(now / HOUR_MS);
+      let victim = relayUsage.keys().next().value;
+      for (const [k, old] of relayUsage) {
+        if (hour - old.lastHour >= RELAY_CLIENT_WINDOW_H) { victim = k; break; }
+      }
+      relayUsage.delete(victim);
+    }
     u = { slots: new Float64Array(RELAY_CLIENT_WINDOW_H), lastHour: Math.floor(now / HOUR_MS) };
     relayUsage.set(key, u);
   }

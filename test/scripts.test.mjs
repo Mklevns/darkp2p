@@ -4,7 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, existsSync, readdirSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,26 @@ import { pageScriptHash } from '../scripts/page-hash.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SCRIPT = join(ROOT, 'scripts', 'backup-onion-keys.sh');
-const HOST = 'abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion';
+// A v3 onion service as tor stores it: hostname = base32(key || checksum || 3).
+function onionKeys() {
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const key = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const sum = createHash('sha3-256').update(Buffer.concat([Buffer.from('.onion checksum'), key, Buffer.from([3])])).digest().subarray(0, 2);
+  const raw = Buffer.concat([key, sum, Buffer.from([3])]);
+  const A = 'abcdefghijklmnopqrstuvwxyz234567';
+  let bits = '';
+  for (const b of raw) bits += b.toString(2).padStart(8, '0');
+  const host = `${bits.match(/.{5}/g).map((c) => A[parseInt(c, 2)]).join('')}.onion`;
+  const header = (kind) => Buffer.concat([Buffer.from(`== ed25519v1-${kind}: type0 ==`), Buffer.alloc(3)]);
+  return {
+    host,
+    hostname: `${host}\n`,
+    pub: Buffer.concat([header('public'), key]),
+    sec: Buffer.concat([header('secret'), Buffer.alloc(64, 7)]),
+  };
+}
+const KEYS = onionKeys();
+const HOST = KEYS.host;
 const haveTar = spawnSync('tar', ['--version']).status === 0;
 
 test('page-hash prints the hash of the first plain inline script', () => {
@@ -30,9 +50,9 @@ function sandbox() {
   const bin = join(dir, 'bin');
   mkdirSync(keys);
   mkdirSync(bin);
-  writeFileSync(join(keys, 'hostname'), `${HOST}\n`);
-  writeFileSync(join(keys, 'hs_ed25519_public_key'), Buffer.alloc(32, 1));
-  writeFileSync(join(keys, 'hs_ed25519_secret_key'), Buffer.alloc(64, 2));
+  writeFileSync(join(keys, 'hostname'), KEYS.hostname);
+  writeFileSync(join(keys, 'hs_ed25519_public_key'), KEYS.pub);
+  writeFileSync(join(keys, 'hs_ed25519_secret_key'), KEYS.sec);
   // `compose run ... --entrypoint tar tor -C DIR -cf - FILES` streams the keys;
   // `compose run ... --entrypoint sh tor -c ...` receives the restore archive.
   writeFileSync(join(bin, 'docker'), `#!/bin/sh
@@ -40,6 +60,7 @@ echo "$*" >> "${dir}/calls"
 case "$*" in
   *"--entrypoint tar"*) exec tar -C "${keys}" -cf - hostname hs_ed25519_public_key hs_ed25519_secret_key ;;
   *"--entrypoint sh"*) cat > "${dir}/restored.tar" ;;
+  *" exec "*) cat "${keys}/hostname" ;;
 esac
 `);
   chmodSync(join(bin, 'docker'), 0o755);
@@ -57,7 +78,7 @@ test('backup writes a 0600 archive in the caller\'s directory and restore sends 
     assert.equal(b.status, 0, b.stderr);
     assert.match(b.stdout, new RegExp(HOST));
     assert.equal(statSync(join(s.dir, 'keys.tar')).mode & 0o777, 0o600);
-    assert.equal(existsSync(join(s.dir, 'keys.tar.partial')), false);
+    assert.deepEqual(readdirSync(s.dir).filter((f) => f.startsWith('keys.tar.')), [], 'no temporary file left');
     assert.match(s.calls(), new RegExp(`--project-directory ${ROOT.replace(/\/$/, '')} `));
 
     assert.equal(s.run('backup', 'keys.tar').status, 1, 'never overwrites a backup');
@@ -69,8 +90,10 @@ test('backup writes a 0600 archive in the caller\'s directory and restore sends 
     const calls = s.calls();
     const at = (re) => calls.search(re);
     assert.ok(at(/ stop tor\n/) > 0);
-    assert.ok(at(/--user root --entrypoint sh tor/) > at(/ stop tor\n/));
-    assert.ok(at(/ up -d tor\n/) > at(/--user root --entrypoint sh tor/));
+    assert.ok(at(/--entrypoint sh tor/) > at(/ stop tor\n/));
+    assert.ok(at(/ up -d tor\n/) > at(/--entrypoint sh tor/));
+    assert.ok(at(/ exec -T tor cat /) > at(/ up -d tor\n/), 'then checks the hostname tor serves');
+    assert.doesNotMatch(calls, /--user root/, 'no root: the service has no capabilities to use it');
   } finally {
     s.done();
   }
@@ -83,7 +106,17 @@ test('restore refuses an archive that is not exactly the three key files', { ski
     execFileSync('tar', ['-C', join(s.dir, 'keys'), '-cf', join(s.dir, 'short.tar'), 'hostname']);
     execFileSync('tar', ['-cf', join(s.dir, 'bad.tar'), '-C', s.dir, 'extra']);
     writeFileSync(join(s.dir, 'junk.tar'), 'not a tar');
-    for (const f of ['short.tar', 'bad.tar', 'junk.tar', 'missing.tar']) {
+    // Hostname and public key of two different services.
+    const other = onionKeys();
+    const mixed = join(s.dir, 'mixed');
+    mkdirSync(mixed);
+    writeFileSync(join(mixed, 'hostname'), other.hostname);
+    writeFileSync(join(mixed, 'hs_ed25519_public_key'), KEYS.pub);
+    writeFileSync(join(mixed, 'hs_ed25519_secret_key'), KEYS.sec);
+    execFileSync('tar', ['-C', mixed, '-cf', join(s.dir, 'mixed.tar'), 'hostname', 'hs_ed25519_public_key', 'hs_ed25519_secret_key']);
+    const r = s.run('restore', 'mixed.tar');
+    assert.match(r.stderr, /different services/);
+    for (const f of ['short.tar', 'bad.tar', 'junk.tar', 'missing.tar', 'mixed.tar']) {
       const r = s.run('restore', f);
       assert.equal(r.status, 1, f);
     }

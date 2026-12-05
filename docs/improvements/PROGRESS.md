@@ -359,4 +359,20 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
     - `ws` loads, and `/health` answers `ok`;
     - the healthcheck reports `healthy`;
     - Trivy reports only the 7 Alpine findings that `apk upgrade` removes.
+- **Sourcery review on PR #30 (11 comments): what was changed.**
+  - **Limiter (`allowInWindows`)** fixes three things:
+    - It evicts only buckets whose window has ended, and refuses a new bucket while the map is full of live windows. Before, a flood of new keys could reset other clients' counts, including the shared onion total; onion circuits are cheap to create.
+    - It checks every bucket before charging any, so a request refused by the shared onion total no longer costs the circuit its own quota.
+    - The block is marked `darkp2p-limiter` and tested on its own (`test/limiter.test.mjs`, 4 tests; 3 of them fail on the old code).
+  - **Other buckets:** connection buckets now prefer evicting one whose window is empty. Relay byte buckets prefer one whose 24-hour window has emptied, then fall back to the oldest. Refusing instead would let one holder of an IPv6 /48 deny free relay to everyone for a day.
+  - **Pro token secrets:** two different secrets with the same 32-bit key ID now stop the server at startup. The docs say to keep `PRO_TOKEN_SECRET_PREVIOUS` for `PRO_TOKEN_DAYS`, not a fixed 30 days.
+  - **Drain:** the docs say to raise `stop_grace_period` when `DRAIN_MS` is above 25 s.
+  - **`backup-onion-keys.sh`:**
+    - **Restore as the `tor` user.** Restore ran as root to chown. Under the service's `cap_drop: ALL`, root can neither chown nor enter tor's 0700 directory (confirmed in a container), so restore failed and left tor stopped. It now runs as `tor`.
+    - **Safe swap.** Restore unpacks to a staging directory, swaps it in and keeps `hidden_service.prev`. It restarts tor however it ends, then checks that tor serves the archive's hostname.
+    - **Archive check.** The archive check now also requires the hostname to encode the archive's public key.
+    - **Lock and atomic backup.** `flock` serialises backup and restore. Each backup writes its own `mktemp` file and publishes it with a no-clobber hard link.
+    - **Checked** against a stand-in tor service with `cap_drop: ALL` and `no-new-privileges`, using a real v3 key set: the key was restored byte for byte, with `tor` ownership.
+  - **README upgrade step 2:** the one-time `chown` of the tor volume has the same capability problem. It now adds `--cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER`, checked in the same container.
+  - **Release workflow:** the tagged commit must be on `main`. `:latest` moves only for the highest version tag. Runs are serialised, and the job uses a `release` environment, where an approval can be required.
 
