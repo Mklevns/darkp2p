@@ -10,7 +10,14 @@ all-features = true
 # unsound crates included. An exception needs an entry here with a reason.
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+  # Unmaintained, not vulnerable: zvariant, zvariant_derive and zbus_names
+  # were folded into zbus 6. Tauri's single-instance and notification plugins
+  # (and keepawake) are still on zbus 5. Drop these once they move to zbus 6.
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: merged into zbus 6; Tauri plugins still on zbus 5" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: merged into zbus 6; Tauri plugins still on zbus 5" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: merged into zbus 6; Tauri plugins still on zbus 5" },
+]
 
 [licenses]
 # Permissive licences only. webrtc-rs and Arti are MIT/Apache-2.0, as is most of
@@ -76,6 +83,16 @@ deny = [
   { crate = "ring", deny-multiple-versions = true },
   { crate = "rustls", deny-multiple-versions = true },
   { crate = "zeroize", deny-multiple-versions = true },
+]
+
+# Tauri 2.13 (wry, and tauri-codegen at build time) hashes its own assets
+# and scripts with sha2 0.11; the protocol crate's sha2 0.10 is the only one
+# that touches files, keys or frames. Tauri 2.12 still has the 0.11 code
+# generator and brings the unmaintained gtk-rs 0.18 tray stack. Drop this
+# once protocol moves to the RustCrypto 0.11 line (hkdf, aes-gcm with it).
+skip = [
+  { crate = "sha2@0.11.3", reason = "Tauri's own asset hashing only (wry, tauri-codegen)" },
+  { crate = "digest@0.11.3", reason = "pulled by sha2 0.11 for Tauri's asset hashing" },
 ]
 
 [sources]

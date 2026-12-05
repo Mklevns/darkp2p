@@ -1,0 +1,34 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The main window: the app's own commands and event listening, nothing else.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-state",
+    "allow-new-room",
+    "allow-open-link",
+    "allow-answer-join",
+    "allow-leave-room",
+    "allow-pick-files",
+    "allow-pick-folder",
+    "allow-cancel-send",
+    "allow-clear-queue",
+    "allow-cancel-receive",
+    "allow-send-chat",
+    "allow-set-privacy",
+    "allow-update-settings",
+    "allow-choose-download-dir",
+    "allow-open-download-dir",
+    "allow-reconnect",
+    "allow-resume-relay",
+    "allow-qr-code",
+    "allow-save-token",
+    "allow-clear-token",
+    "allow-pro-checkout",
+    "allow-set-file-manager"
+  ]
+}

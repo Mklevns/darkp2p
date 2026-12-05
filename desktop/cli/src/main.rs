@@ -4,7 +4,8 @@
 //! folders to the peer in a room and `darkp2p receive` saves what the peer
 //! sends. Both run headless: status goes to standard error, and a few stable
 //! lines to standard output (`safety-number`, `transport`, `sha256`, `sent`,
-//! `saved`, `extracted`).
+//! `saved`, `extracted`). `darkp2p open` hands a link or files to the desktop
+//! app instead (started, or the one already running).
 
 mod files;
 
@@ -26,6 +27,7 @@ const USAGE: &str = "\
 usage: darkp2p link [--origin <url>]
        darkp2p send <link> <path>... [options]
        darkp2p receive <link> [--dir <directory>] [--count <n>] [--extract] [options]
+       darkp2p open <link> | <path>...
        darkp2p --version
 
 Each path is a file or a folder; a folder goes as one <folder>.tar, which
@@ -43,6 +45,9 @@ options:
   --timeout <seconds> give up after this long (default: never)
   --control           read 'hide-ip on|off' and 'tor on|off' lines on standard
                       input; the room is rejoined under the new setting
+
+'open' gives the link (the app asks before joining) or the files to the
+desktop app, darkp2p-app, installed next to this program.
 
 The link is the whole URL with its #fragment: it holds the room key.";
 
@@ -160,6 +165,7 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        ["open", rest @ ..] => return open(rest),
         _ => {}
     }
     let (command, options) = match parse(&args) {
@@ -186,6 +192,62 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("darkp2p: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The arguments for the desktop app: a room link as is, or `--send` and
+/// the paths made absolute (the running app has its own working directory).
+fn open_args(rest: &[&str]) -> Result<Vec<String>, String> {
+    match rest {
+        [] => Err("open needs a link or at least one file or folder".into()),
+        [link] if link.starts_with("darkp2p://") || RoomLink::parse(link).is_some() => {
+            Ok(vec![(*link).to_owned()])
+        }
+        paths => {
+            let mut args = vec!["--send".to_owned()];
+            for p in paths {
+                if p.starts_with("--") {
+                    return Err(format!("unknown option {p}"));
+                }
+                let abs = std::path::absolute(p).map_err(|e| format!("{p}: {e}"))?;
+                if !abs.exists() {
+                    return Err(format!("{p}: no such file or folder"));
+                }
+                args.push(abs.to_string_lossy().into_owned());
+            }
+            Ok(args)
+        }
+    }
+}
+
+fn open(rest: &[&str]) -> ExitCode {
+    let args = match open_args(rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("darkp2p: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            Some(
+                exe.parent()?
+                    .join(format!("darkp2p-app{}", std::env::consts::EXE_SUFFIX)),
+            )
+        })
+        .filter(|p| p.is_file());
+    let Some(app) = app else {
+        eprintln!("darkp2p: the desktop app (darkp2p-app) is not installed next to this program");
+        return ExitCode::FAILURE;
+    };
+    // A second app hands its arguments to the running one and exits.
+    match std::process::Command::new(app).args(args).spawn() {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("darkp2p: the desktop app did not start: {e}");
             ExitCode::FAILURE
         }
     }
@@ -654,6 +716,25 @@ mod tests {
 
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn open_hands_over_links_or_absolute_paths() {
+        let link = "https://darkp2p.com/#0123456789abcdef0123456789abcdef:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        assert_eq!(open_args(&[link]).unwrap(), [link]);
+        assert_eq!(open_args(&["darkp2p://x#y"]).unwrap(), ["darkp2p://x#y"]);
+        let here = env!("CARGO_MANIFEST_DIR");
+        let got = open_args(&[here, "Cargo.toml"]).unwrap();
+        assert_eq!(got[0], "--send");
+        assert_eq!(got.len(), 3);
+        assert!(
+            got[1..]
+                .iter()
+                .all(|p| std::path::Path::new(p).is_absolute())
+        );
+        assert!(open_args(&[]).is_err());
+        assert!(open_args(&["--tor"]).is_err());
+        assert!(open_args(&["/no/such/file/here"]).is_err());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! dialer: the I/O that carries out the protocol crate's room machine.
 
 pub mod endpoint;
+pub mod http;
 pub mod ice_filter;
 pub mod relay;
 pub mod runner;

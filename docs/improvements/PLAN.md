@@ -480,6 +480,25 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * Unit tests for the poller schedule (5 min, 48 h, `partially_paid`), the deep-link parser (the fragment is never forwarded) and the keychain wrapper (against a mock).
   * A Tauri IPC allowlist test.
   * A written manual QA checklist run on Windows 11, Windows 10, Ubuntu 24.04 (GNOME, Wayland) and Fedora or KDE (X11), recorded in PROGRESS.
+* **As built:**
+  * **Where things live** (differs from *Files* above):
+    * `os-integration`: `deeplink` (arguments and links), `keychain` (a `SecretStore` trait, the system store, a mock in tests), `claims` (the poller's schedule as pure functions), `notify` (notification text), `inhibit` (sleep) and `shell` ("Send with darkp2p" entries).
+    * `app`: the tray (`tray.rs`) and single instance live here, because both are Tauri plugins or APIs. `session.rs` is the CLI's room driver kept running (queue, history, chat, privacy switches); `pro.rs` reads the checkout and claim answers; `qr.rs` is a Rust port of the page's 4.D encoder and matches all of `test/vectors/v3.json`'s QR vectors (the `qrcode` crate chose other masks for 7 of 15).
+    * `transport::http`: a small HTTP/1.1 client over the signaling dialer (direct or SOCKS5h, rustls), for `/api/checkout` and `/api/claim` only. Responses are capped at 64 KiB.
+  * **Tauri 2.13** with the single-instance (deep-link feature), deep-link, notification, dialog and opener plugins. There is no bundler: the window is plain `ui/{index.html,app.js,style.css}` with `withGlobalTauri`, a strict CSP (`script-src 'self'`, no inline script or eval, `connect-src` IPC only) and `freezePrototype`.
+  * **IPC allowlist:** the 22 commands are listed once in `src/command_names.rs`. `build.rs` makes an `allow-<name>` permission of each, and `capabilities/main.json` grants exactly those plus event listening, to the `main` window only. A test checks that list against the `#[tauri::command]` functions, `generate_handler!` and the capability file, that no other capability file exists, and the CSP.
+  * **Links:** `darkp2p://<host>[:port]#<room>:<key>` maps to `https://` (`http://` for `.onion`, `127.0.0.1` and `localhost`); pasted `https://` links work too. Every link, from a click, a second launch, `darkp2p open` or a paste, is held until the user answers "Join a darkp2p room on <server>?". The scheme is registered at run time on Linux and Windows (D5's installers will register it too).
+  * **CLI:** `darkp2p open <link> | <path>...` starts the sibling `darkp2p-app`, which hands over to the running one. `send` and `receive` stay headless.
+  * **Keychain:** Windows Credential Manager through `keyring` 3; on Linux the Secret Service through `dbus-secret-service` 4 over libdbus (which the webview already links), with a plain session: any process of the user can read the item through the API anyway, and the encrypted session would add a second set of crypto crates. With no Secret Service, the token and a pending claim are kept in memory (at most 8 tokens) and the Pro panel says so; nothing is written to disk.
+  * **Claim poller:** the claim is saved before the invoice opens. It is polled every 5 minutes (or the server's `Retry-After`, up to 1 h) until 48 h after the checkout, across restarts; `partially_paid` is told once per run of the app. In Tor mode the invoice link is shown to copy, not opened in the clearnet browser, and claims go over Tor.
+  * **Close and tray:** with a tray, closing hides the window and transfers go on (Quit is in the tray menu). Without one (GNOME Wayland without AppIndicator), closing during a transfer minimizes instead.
+  * **Sleep:** `keepawake` (`SetThreadExecutionState` on a dedicated thread; logind on Linux), falling back to `systemd-inhibit`. If neither works, the log says the computer may sleep.
+  * **Notifications** only while the window is not in front, and with no file names unless "Show file names in notifications" is on.
+  * **"Send with darkp2p"** is installed per user from Settings (`HKCU` verb for `*` and `Directory`, a Send To shortcut; a Nautilus script and a Dolphin service menu under `$XDG_DATA_HOME`). D5's packages add the system-wide copies.
+  * **`cargo deny` exceptions** (in `deny.toml`, with reasons):
+    * RUSTSEC-2026-0370, 0371 and 0372: `zvariant`, `zbus_names` and `zvariant_derive` are unmaintained (merged into zbus 6). They come through zbus 5 in Tauri's plugins and `keepawake`.
+    * `sha2` 0.11 and `digest` 0.11 are allowed beside 0.10: Tauri 2.13's `wry` and `tauri-codegen` hash Tauri's own assets with them. `protocol`'s `sha2` 0.10 remains the only one that touches files, keys or frames. Tauri 2.12 was tried and has the same codegen dependency plus an unmaintained `proc-macro-error`.
+  * **Not done in D4:** the WebView2 bootstrapper (D5's NSIS installer) and the manual QA run (`docs/improvements/D4-QA.md`), which needs the four desktops.
 
 ### Phase D5: Packaging and release pipeline
 * **Goal:** signed, checksummed artifacts from a tag, with no hand steps.
