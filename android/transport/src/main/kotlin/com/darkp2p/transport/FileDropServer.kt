@@ -8,9 +8,13 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One file offered for download. [open] is called once per download and must return a fresh stream from the start. */
@@ -29,8 +33,19 @@ public class DropFile(public val name: String, public val size: Long, public val
  * to disk or held in memory, so its size is not limited by this class. After
  * one complete download the file is gone (410) and [Listener.onDelivered] is
  * called, so the owner can take the whole thing down.
+ *
+ * One download runs at a time: a second one, in parallel, is refused (503), so
+ * a link cannot be used to fetch the file twice at once. A connection has
+ * a deadline in all ([HEAD_DEADLINE_MS] unless given) to send its request head, and connections beyond
+ * the workers and a short queue are closed at once: a few slow clients cannot
+ * hold the server or fill memory.
  */
-public class FileDropServer(private val file: DropFile, private val token: String, private val listener: Listener) : Closeable {
+public class FileDropServer(
+    private val file: DropFile,
+    private val token: String,
+    private val listener: Listener,
+    private val headDeadlineMs: Int = HEAD_DEADLINE_MS,
+) : Closeable {
     public interface Listener {
         /** Bytes of the file sent so far in the download that is furthest along. */
         public fun onProgress(sent: Long)
@@ -42,14 +57,23 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
     // 127.0.0.1 by its bytes: the onion service forwards there, and on Android
     // "the loopback address" is the IPv6 one, where nothing would be listening.
     private val socket = ServerSocket(0, BACKLOG, InetAddress.getByAddress(LOOPBACK_V4))
-    private val workers = Executors.newFixedThreadPool(MAX_CONNECTIONS) { r -> Thread(r, "file-drop").apply { isDaemon = true } }
+    private val workers = ThreadPoolExecutor(
+        MAX_CONNECTIONS, MAX_CONNECTIONS, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(MAX_QUEUED),
+        { r -> Thread(r, "file-drop").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
     private val closed = AtomicBoolean()
     private val delivered = AtomicBoolean()
+
+    // Held for the whole of one download, from before the file is opened until it ends.
+    private val downloading = AtomicBoolean()
 
     /** The loopback port to forward the onion service to. */
     public val port: Int get() = socket.localPort
 
     init {
+        require(headDeadlineMs > 0) { "the head deadline must be positive" }
         require(token.length >= MIN_TOKEN_LENGTH && token.all { it.isLetterOrDigit() || it == '-' || it == '_' }) { "the token must be long and URL-safe" }
     }
 
@@ -63,7 +87,8 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
                 }
                 try {
                     workers.execute { client.use(::serve) }
-                } catch (e: java.util.concurrent.RejectedExecutionException) {
+                } catch (e: RejectedExecutionException) {
+                    // Every worker busy and the queue full (or closing): no room for this one.
                     client.close()
                 }
             }
@@ -84,7 +109,8 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
         try {
             client.soTimeout = IO_TIMEOUT_MS
             val out = client.getOutputStream()
-            val request = readRequestLine(BufferedInputStream(client.getInputStream())) ?: return respond(out, 400, "Bad Request", head = false)
+            val request = readRequestLine(client, BufferedInputStream(client.getInputStream())) ?: return respond(out, 400, "Bad Request", head = false)
+            client.soTimeout = IO_TIMEOUT_MS
             val (method, target) = request
             val head = method == "HEAD"
             if (method != "GET" && !head) return respond(out, 405, "Method Not Allowed", head = false)
@@ -99,17 +125,30 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
                 else -> respond(out, 404, "Not Found", head)
             }
         } catch (e: IOException) {
-            // The receiver went away, or Tor closed the stream: the link stays good for another try.
+            // The receiver went away, Tor closed the stream, or the head came too slowly:
+            // the link stays good for another try.
+        } catch (e: RuntimeException) {
+            // Nothing a request does may take the app down: on Android an exception
+            // that leaves this worker ends the whole process.
         }
     }
 
-    // Only the request line matters. The rest of the head is read and dropped, within a limit.
-    private fun readRequestLine(input: InputStream): Pair<String, String>? {
+    // Only the request line matters. The rest of the head is read and dropped, within a
+    // limit of size and of time: the whole head must come within HEAD_DEADLINE_MS.
+    private fun readRequestLine(client: Socket, input: InputStream): Pair<String, String>? {
         val head = StringBuilder()
         var matched = 0
+        val deadline = System.nanoTime() + headDeadlineMs * 1_000_000L
         while (matched < 4) {
             if (head.length >= MAX_HEAD_BYTES) return null
-            val b = input.read()
+            val left = (deadline - System.nanoTime()) / 1_000_000L
+            if (left <= 0) return null
+            client.soTimeout = left.toInt().coerceIn(1, IO_TIMEOUT_MS)
+            val b = try {
+                input.read()
+            } catch (e: SocketTimeoutException) {
+                return null
+            }
             if (b == -1) return null
             head.append(b.toChar())
             matched = when {
@@ -144,19 +183,36 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
     }
 
     private fun download(client: Socket, out: OutputStream, head: Boolean) {
-        val ascii = file.name.map { if (it.code in 0x20..0x7e && it != '"' && it != '\\') it else '_' }.joinToString("")
-        val encoded = URLEncoder.encode(file.name, "UTF-8").replace("+", "%20")
-        writeHead(
-            out, 200, "OK", "application/octet-stream", file.size,
-            listOf("Content-Disposition: attachment; filename=\"$ascii\"; filename*=UTF-8''$encoded"),
-        )
         if (head) {
+            writeFileHead(out)
             out.flush()
             return
         }
+        // One download at a time: a link must not fetch the file twice in parallel.
+        if (!downloading.compareAndSet(false, true)) return respond(out, 503, "Service Unavailable", head = false)
+        try {
+            // The download before this one may have just finished.
+            if (delivered.get()) return respond(out, 410, "Gone", head = false)
+            stream(client, out)
+        } finally {
+            downloading.set(false)
+        }
+    }
+
+    private fun stream(client: Socket, out: OutputStream) {
+        // Opened before anything is said: a file that cannot be read (gone, or its
+        // permission revoked) is a plain error, not a download that breaks off.
+        val opened = try {
+            file.open()
+        } catch (e: IOException) {
+            null
+        } catch (e: SecurityException) {
+            null
+        } ?: return respond(out, 500, "Internal Server Error", head = false)
+        writeFileHead(out)
         var sent = 0L
         var reported = 0L
-        file.open().use { source ->
+        opened.use { source ->
             val buffer = ByteArray(CHUNK_BYTES)
             while (sent < file.size) {
                 val n = source.read(buffer, 0, minOf(buffer.size.toLong(), file.size - sent).toInt())
@@ -182,6 +238,15 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
             // Nothing is expected; anything sent is ignored.
         }
         if (delivered.compareAndSet(false, true)) listener.onDelivered()
+    }
+
+    private fun writeFileHead(out: OutputStream) {
+        val ascii = file.name.map { if (it.code in 0x20..0x7e && it != '"' && it != '\\') it else '_' }.joinToString("")
+        val encoded = URLEncoder.encode(file.name, "UTF-8").replace("+", "%20")
+        writeHead(
+            out, 200, "OK", "application/octet-stream", file.size,
+            listOf("Content-Disposition: attachment; filename=\"$ascii\"; filename*=UTF-8''$encoded"),
+        )
     }
 
     private fun respond(out: OutputStream, status: Int, reason: String, head: Boolean) {
@@ -215,7 +280,13 @@ public class FileDropServer(private val file: DropFile, private val token: Strin
         private val LOOPBACK_V4 = byteArrayOf(127, 0, 0, 1)
         private const val BACKLOG = 8
         private const val MAX_CONNECTIONS = 4
+
+        // Connections waiting for a worker; any more are closed at once.
+        private const val MAX_QUEUED = 8
         private const val IO_TIMEOUT_MS = 60_000
+
+        /** The whole request head must arrive within this, however it trickles in. */
+        public const val HEAD_DEADLINE_MS: Int = 15_000
         private const val DRAIN_TIMEOUT_MS = 30 * 60_000
         private const val MAX_HEAD_BYTES = 8 * 1024
         private const val CHUNK_BYTES = 64 * 1024

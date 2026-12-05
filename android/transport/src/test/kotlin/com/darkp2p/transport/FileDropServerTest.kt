@@ -25,7 +25,7 @@ class FileDropServerTest {
 
     private class Drop(val server: FileDropServer, val delivered: CountDownLatch, val deliveries: AtomicInteger, val progress: AtomicLong, val opens: AtomicInteger)
 
-    private fun drop(name: String, content: ByteArray, size: Long = content.size.toLong(), open: (() -> InputStream)? = null): Drop {
+    private fun drop(name: String, content: ByteArray, size: Long = content.size.toLong(), headDeadlineMs: Int = FileDropServer.HEAD_DEADLINE_MS, open: (() -> InputStream)? = null): Drop {
         val delivered = CountDownLatch(1)
         val deliveries = AtomicInteger()
         val progress = AtomicLong()
@@ -46,6 +46,7 @@ class FileDropServerTest {
                     delivered.countDown()
                 }
             },
+            headDeadlineMs,
         )
         server.start()
         return Drop(server, delivered, deliveries, progress, opens)
@@ -157,7 +158,7 @@ class FileDropServerTest {
         val size = 48L * 1024 * 1024
         val pattern = ByteArray(8191) { (it * 31).toByte() }
         var largestRead = 0
-        val d = drop("big.bin", ByteArray(0), size) {
+        val d = drop("big.bin", ByteArray(0), size, open = {
             object : InputStream() {
                 var at = 0L
 
@@ -172,7 +173,7 @@ class FileDropServerTest {
                     return n
                 }
             }
-        }
+        })
         d.server.use { server ->
             val expected = MessageDigest.getInstance("SHA-256")
             var left = size
@@ -254,5 +255,121 @@ class FileDropServerTest {
         val file = DropFile("a", 1) { ByteArrayInputStream(byteArrayOf(1)) }
         assertFailsWith<IllegalArgumentException> { FileDropServer(file, "short", listener) }
         assertFailsWith<IllegalArgumentException> { FileDropServer(file, "a/".repeat(30), listener) }
+    }
+
+    private fun connect(port: Int) = Socket(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port)
+
+    @Test
+    fun `a second download while one runs is refused, so the link cannot fetch the file twice`() {
+        val content = ByteArray(300_000).also { Random(3).nextBytes(it) }
+        val go = CountDownLatch(1)
+        val d = drop("once.bin", content, open = {
+            // The first download stalls here until the test lets it go on.
+            go.await(10, TimeUnit.SECONDS)
+            ByteArrayInputStream(content)
+        })
+        d.server.use { server ->
+            connect(server.port).use { first ->
+                first.soTimeout = 20_000
+                first.getOutputStream().apply {
+                    write("GET /$token/file HTTP/1.1\r\n\r\n".toByteArray())
+                    flush()
+                }
+                // Wait until the first download holds the file.
+                val until = System.nanoTime() + 5_000_000_000L
+                while (d.opens.get() == 0 && System.nanoTime() < until) Thread.sleep(10)
+                assertEquals(1, d.opens.get())
+
+                val second = get(server.port, "/$token/file")
+                assertEquals(503, second.status)
+                assertEquals(1, d.opens.get())
+                // The page and HEAD still answer: they send nothing of the file.
+                assertEquals(200, get(server.port, "/$token").status)
+                assertEquals(200, get(server.port, "/$token/file", "HEAD").status)
+
+                go.countDown()
+                val all = first.getInputStream().readBytes()
+                assertTrue(all.size > content.size)
+            }
+            assertTrue(d.delivered.await(5, TimeUnit.SECONDS))
+            assertEquals(410, get(server.port, "/$token/file").status)
+            assertEquals(1, d.opens.get())
+            assertEquals(1, d.deliveries.get())
+        }
+    }
+
+    @Test
+    fun `a head that trickles in is cut off at the deadline, however slow each byte`() {
+        val d = drop("a.txt", byteArrayOf(1), headDeadlineMs = 1_000)
+        d.server.use { server ->
+            connect(server.port).use { socket ->
+                socket.soTimeout = 10_000
+                val out = socket.getOutputStream()
+                val started = System.nanoTime()
+                // A byte every 200 ms: never idle long enough for a per-read timeout.
+                val reply = ByteArrayOutputStream()
+                val reader = Thread { runCatching { reply.write(socket.getInputStream().readBytes()) } }.apply { start() }
+                runCatching {
+                    for (c in "GET /$token HTTP/1.1\r\nX-Slow: ${"y".repeat(100)}") {
+                        out.write(c.code)
+                        out.flush()
+                        Thread.sleep(200)
+                        if (!reader.isAlive) break
+                    }
+                }
+                reader.join(10_000)
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000
+                assertTrue(elapsedMs in 900..5_000, "cut off after $elapsedMs ms")
+                assertTrue(String(reply.toByteArray(), Charsets.ISO_8859_1).startsWith("HTTP/1.1 400 "))
+            }
+            // The server is free again.
+            assertEquals(200, get(server.port, "/$token").status)
+        }
+    }
+
+    @Test
+    fun `connections beyond the workers and the queue are closed at once`() {
+        val d = drop("a.txt", byteArrayOf(1), headDeadlineMs = 3_000)
+        d.server.use { server ->
+            // Four busy workers and a full queue: twelve connections that say nothing.
+            val idle = List(12) { connect(server.port) }
+            try {
+                Thread.sleep(300)
+                connect(server.port).use { extra ->
+                    extra.soTimeout = 1_500
+                    val n = try {
+                        extra.getInputStream().read()
+                    } catch (e: java.net.SocketException) {
+                        -1 // reset: closed as well
+                    }
+                    assertEquals(-1, n)
+                }
+            } finally {
+                idle.forEach { it.close() }
+            }
+            // Once the idle ones are gone, the queue drains and new connections are served again.
+            val until = System.nanoTime() + 5_000_000_000L
+            var status = runCatching { get(server.port, "/$token").status }.getOrNull()
+            while (status != 200 && System.nanoTime() < until) {
+                Thread.sleep(50)
+                status = runCatching { get(server.port, "/$token").status }.getOrNull()
+            }
+            assertEquals(200, status)
+        }
+    }
+
+    @Test
+    fun `a file that can no longer be read is an error reply, not a crash`() {
+        val d = drop("revoked.bin", byteArrayOf(1, 2, 3), open = { throw SecurityException("permission revoked") })
+        d.server.use { server ->
+            assertEquals(500, get(server.port, "/$token/file").status)
+            assertEquals(500, get(server.port, "/$token/file").status)
+            assertEquals(2, d.opens.get())
+            assertEquals(0, d.deliveries.get())
+            // The server is still there, and so is the link.
+            assertEquals(200, get(server.port, "/$token").status)
+        }
+        val gone = drop("gone.bin", byteArrayOf(1), open = { throw java.io.FileNotFoundException("gone") })
+        gone.server.use { server -> assertEquals(500, get(server.port, "/$token/file").status) }
     }
 }

@@ -605,3 +605,12 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Run here** (Ubuntu container, Xvfb with a D-Bus session, no tray host and no Secret Service): the real app started and rendered; a second launch with a `darkp2p://` link handed over and the window asked before joining; `--send` while not in a room queued the file and sent it after joining. Against a local `server.js`, the CLI sent a 3 MB file to the app over direct WebRTC, and the app sent a file and a folder to `darkp2p receive --extract`; every SHA-256 matched. The Linux scheme handler (`darkp2p-app-handler.desktop`) was written on start. `cargo clippy` for app and cli also passes for `x86_64-pc-windows-gnu`.
 - **Manual QA** (`docs/improvements/D4-QA.md`): **not run**. It needs Windows 11, Windows 10, Ubuntu 24.04 GNOME Wayland and Fedora or KDE X11 desktops, which this environment does not have.
 - **Not covered:** the CLI ↔ Android run (no SDK, as in D2 and D3); the WebView2 bootstrapper (D5).
+
+## Security audit #2 and #15 (Android): onion drop server
+
+- **Done 2026-12-05.** From a third-party audit of `FileDropServer` (the onion file drop). Only someone with the drop link (onion address and token) can reach it, so these are Medium, not High.
+- **#2, one download:** downloads ran in parallel (up to four), so a link could fetch the file more than once before the first one counted as delivered. A download now holds a slot from before the file is opened until it ends; a parallel one gets 503, and one that starts just after a delivery gets 410. The page and HEAD are unaffected.
+- **#2, slow clients:** the request head had a 60 s timeout per byte and no overall limit, and the worker queue was unbounded. The whole head must now arrive within 15 s (`HEAD_DEADLINE_MS`; 400 otherwise), and the four workers have a queue of 8: further connections are closed at once.
+- **#15, unreadable file:** `DropFile.open` throwing `SecurityException` (a revoked grant) escaped the worker, which on Android ends the process. The file is now opened before the response head is written; `IOException` or `SecurityException` there is a 500. Any other `RuntimeException` in a worker is caught too.
+- **Tests:** `FileDropServerTest` 10 (4 new: parallel download refused, trickled head cut off, queue overflow closed, unreadable file is a 500). Compiled and run here with kotlinc 2.2.21, all passing on six runs. `npm run check`, `npm test` 272/272.
+- **Not run here:** `./gradlew check` (no Android SDK in this environment); CI's `android` job is the gate.
