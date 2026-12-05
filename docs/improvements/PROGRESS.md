@@ -398,4 +398,5 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - `onionTcp` now passes its `'listening'` on to the onion HTTP server.
   - Both servers check every 5 s (`connectionsCheckingInterval`), so the 15 s header limit applies within 20 s instead of up to 45 s.
   - New test in `hardening.test.mjs`: unfinished headers get `408` after 15–25 s on both listeners. It fails on the old code.
+- **Copilot: `:latest` race.** Checking and then moving `:latest` within each release run was not atomic, so an older run could pass the check and move it after a newer one had. Moving `:latest` is now a separate `latest` job, serialized with `concurrency: release-latest`. It promotes the newest `vX.Y.Z` tag whose image exists, not the release that started it. A run GitHub drops from the queue, or one that runs last, therefore still leaves `:latest` on the newest published version, and version releases are never dropped.
 

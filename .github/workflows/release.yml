@@ -18,6 +18,8 @@ jobs:
     permissions:
       contents: write   # create the release
       packages: write   # push to ghcr.io
+    outputs:
+      image: ${{ steps.image.outputs.name }}
 
     steps:
       - name: Checkout repository
@@ -90,23 +92,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.ref_name }}
 
-      # :latest moves only for the highest version. The tags are fetched again
-      # here, just before moving it, so a release that started before a newer
-      # tag was pushed, or a re-run of an old one, never takes :latest back.
-      - name: Move :latest if this is the newest release
-        env:
-          TAG: ${{ github.ref_name }}
-          IMAGE: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          git fetch --quiet --force --tags origin
-          newest=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
-          if [ "$TAG" = "$newest" ]; then
-            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
-          else
-            echo "$newest is newer than $TAG: :latest stays where it is"
-          fi
-
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,3 +122,48 @@ jobs:
             echo "or recompute it from a checkout with \`node scripts/page-hash.mjs\`."
           } > release-notes.md
           gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md
+
+  # :latest always names the newest version that has been published. Moves run
+  # one at a time, and each one looks up the newest tag itself rather than
+  # promoting the release that started it. So it does not matter which run goes
+  # last, or that GitHub drops a waiting run when a newer one queues behind it:
+  # whichever runs promotes the newest image that exists.
+  latest:
+    needs: release
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-latest
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point :latest at the newest published version
+        env:
+          IMAGE: ${{ needs.release.outputs.image }}
+        run: |
+          git fetch --quiet --force --tags origin
+          newest=$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+          if ! docker buildx imagetools inspect "$IMAGE:${newest#v}" > /dev/null 2>&1; then
+            echo "$newest is not published yet; its own release will move :latest"
+            exit 0
+          fi
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE:${newest#v}"
+          echo ":latest -> $IMAGE:${newest#v}"
