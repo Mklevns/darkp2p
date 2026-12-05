@@ -12,7 +12,7 @@ junit-platform = "6.1.3"
 androidx-test-runner = "1.7.0"
 androidx-test-ext-junit = "1.3.0"
 # Desktop libwebrtc, for host-JVM tests of the WebRTC path only. Never shipped.
-webrtc-java = "1.0.1"
+webrtc-java = "1.0.2"
 
 minSdk = "29"
 compileSdk = "37"
