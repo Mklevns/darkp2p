@@ -389,4 +389,9 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Copilot follow-up (2 comments):**
   - **Restore hostname:** restore now deletes the staged `hostname`, so the final check reads the one tor writes from the secret key it loaded, not the archive's copy. Checked against a stand-in that, like tor, writes `hostname` from the key it holds. A matching archive restores. A mismatched one is reported, with the old keys left in `hidden_service.prev`, and tor keeps running.
   - **Release queue:** the `concurrency` group is gone, because a group keeps only one pending run and a third tag would have dropped the waiting one. The build pushes only the version tag. A last step fetches the tags again and moves `:latest` (with `buildx imagetools create`) only if this is still the highest version.
+- **CI on a7b4146:** `relay.test.mjs` "a sender that keeps sending far past the cap is closed with 1008" timed out after 25 s. It takes about 8 s here and in every other CI run (8,087 ms on the previous commit), and nothing it exercises changed in that commit.
+  - It was not reproduced in 12 isolated parallel runs or 6 concurrent full-suite runs. Reading the pause/resume paths (rate throttle, receiver backpressure, peer leaving, idle expiry) turned up no way to leave the sender paused.
+  - The test now reports, if it times out, the notices the sender got, its buffered bytes, its socket state and what the receiver received, so a repeat says where it stuck.
+  - **Not resolved:** cause unknown.
+- **Found while trying to reproduce it:** `test/scripts.test.mjs` failed when two suites ran at once, because the script's `flock` file in `/tmp` was shared ("another backup or restore is running"). Each test sandbox now sets its own `TMPDIR`. Three concurrent full runs: 271/271 each.
 

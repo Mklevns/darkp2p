@@ -65,7 +65,7 @@ esac
 `);
   chmodSync(join(bin, 'docker'), 0o755);
   const run = (...args) => spawnSync('bash', [SCRIPT, ...args], {
-    cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir }, // own lock file per test
   });
   const calls = () => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8') : '');
   return { dir, run, calls, done: () => rmSync(dir, { recursive: true, force: true }) };

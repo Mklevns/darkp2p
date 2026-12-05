@@ -251,6 +251,8 @@ test('a sender that keeps sending far past the cap is closed with 1008', async (
     const { a, b } = await pair(srv.port);
     a.send({ type: 'ws-fallback' });
     await b.waitFor((m) => m.type === 'ws-fallback');
+    let receiverGot = 0;
+    b.ws.on('message', (d, isBinary) => { if (isBinary) receiverGot += d.length; });
     // 1 MiB cap + the 8 MiB over-cap allowance, and a little more.
     const pump = setInterval(() => {
       if (a.ws.readyState === WebSocket.OPEN && a.ws.bufferedAmount < 1024 * 1024) {
@@ -259,7 +261,14 @@ test('a sender that keeps sending far past the cap is closed with 1008', async (
     }, 20);
     try {
       const closed = await Promise.race([a.ws.closed, sleep(25_000).then(() => null)]);
-      assert.ok(closed, 'the sender was not closed within 25 s');
+      // If this ever times out, say where the sender stood (CI saw one such run).
+      const state = () => JSON.stringify({
+        notices: a.msgs.filter((m) => m.type === 'error').map((m) => m.reason),
+        senderBuffered: a.ws.bufferedAmount,
+        senderState: a.ws.readyState,
+        receiverGot,
+      });
+      assert.ok(closed, `the sender was not closed within 25 s: ${state()}`);
       assert.equal(closed.code, 1008);
       assert.equal(closed.reason, 'relay-limit-exceeded');
     } finally {
