@@ -1,7 +1,8 @@
 // Baseline behaviour of the current server. Must stay green on unmodified code.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { pageScriptHash } from '../scripts/page-hash.mjs';
 import { connect } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -99,13 +100,12 @@ test('HEAD / returns 200 with no body', async () => {
 
 test('CSP on / contains the sha256 of the inline script', async () => {
   const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const m = /<script>([\s\S]*?)<\/script\s*>/i.exec(html);
-  assert.ok(m, 'index.html has a plain inline <script>');
-  const hash = createHash('sha256').update(m[1].replace(/\r\n?/g, '\n'), 'utf8').digest('base64');
+  // The same hash scripts/page-hash.mjs prints for the release notes.
+  const hash = pageScriptHash(html);
   const res = await fetch(`${base()}/`);
   await res.arrayBuffer();
   const csp = res.headers.get('content-security-policy');
-  assert.ok(csp && csp.includes(`'sha256-${hash}'`), `CSP missing script hash: ${csp}`);
+  assert.ok(csp && csp.includes(`'${hash}'`), `CSP missing script hash: ${csp}`);
 });
 
 test('raw "GET //[ HTTP/1.1" gets 400 and the server survives', async () => {

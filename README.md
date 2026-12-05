@@ -462,6 +462,24 @@ The page needs JavaScript. Tor Browser's "Safest" security level turns it off, o
 
 **Restart tor every time `darkp2p` is recreated** — after an `.env` change, a `--build`, or a `--force-recreate`. tor resolves `darkp2p` in `tor/torrc` (`HiddenServicePort 80 darkp2p:3001`) once, when it starts. A recreated `darkp2p` can come back with a different container address, and tor would keep forwarding to the old one: the onion site then fails while the clearnet site works. `docker compose restart tor` keeps the keys and the address. `docker compose up -d` on its own does not restart tor, because nothing in tor's own configuration changed. Onion clients are always identified by the `3001` listener, never by headers.
 
+#### Backing up the onion keys
+
+The `.onion` address is derived from `hs_ed25519_secret_key` in the `tor_data` volume. If that volume is lost (`docker compose down -v`, a new server, a disk failure), the address is gone for good and every bookmark and link to it stops working. Export the keys once, after tor has created them:
+
+```bash
+scripts/backup-onion-keys.sh backup            # writes onion-keys-<date>.tar, mode 0600
+```
+
+The archive holds `hostname`, `hs_ed25519_public_key` and `hs_ed25519_secret_key`. **Anyone with the secret key can run your onion address.** Move the file off the server to offline or encrypted storage (for example `gpg -c onion-keys-*.tar`, then delete the plain file), and never commit it.
+
+To restore on a new server or after the volume was lost, with the repository and `.env` in place:
+
+```bash
+scripts/backup-onion-keys.sh restore onion-keys-<date>.tar
+```
+
+It checks that the archive holds exactly those three files and a valid v3 hostname, stops `tor`, writes the keys into the volume owned by `tor` with modes 700/600, and starts `tor` again. Check that `ONION_HOST` in `.env` matches the printed hostname, and recreate `darkp2p` if you changed it (then restart `tor`, as above).
+
 ### 3c. Manual checks on the server
 
 These depend on the host and the provider, and no test in this repository covers them. Run them after the first deploy and after a change to the firewall, the addresses or the images.
@@ -516,6 +534,29 @@ Either peer can tick *Hide my IP from peer*. With a Pro token this forces TURN-o
 **Relay limits in practice.** A frame over the room's cap is dropped, not relayed, and both peers get one `relay-limit-exceeded` notice; the socket stays open, and only a sender that goes on for another 8 MB is closed. A room with less than 4 KB of budget left does not start the relay at all and holds no relay slot; the page says the budget is used up instead of attempting a key handshake. The page's reconnect back-off resets only after a signaling connection has stayed up for 10 s.
 
 ---
+
+## CI and Releases
+
+Every pull request to `main` runs `.github/workflows/ci.yml` and `codeql.yml`:
+
+* **Node:** `npm audit --omit=dev`, `npm run check`, `npm test`, the compose check, an image build, a Trivy scan of the image (HIGH or CRITICAL findings with a fix fail the build) and a smoke test that waits for `/health`.
+* **Browser:** `test/browser.test.mjs` in headless Chromium. Playwright is installed by the job only; it is not a dependency of the project.
+* **Android:** `./gradlew check` and both APK flavors, with the Chromium interop test switched on.
+* **CodeQL:** JavaScript and Kotlin, also weekly.
+
+Workflows have read-only tokens by default, and every action and image is pinned by commit or digest. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for npm, the actions, the Dockerfiles, the compose images and Gradle.
+
+### Cutting a release
+
+1. Set `"version"` in `package.json` (and `package-lock.json`, with `npm version X.Y.Z --no-git-tag-version`), merge to `main`.
+2. Tag the merge commit and push the tag:
+   ```bash
+   git tag -a vX.Y.Z -m vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+3. `.github/workflows/release.yml` checks that the tag matches `package.json`, runs the tests, pushes the server image to `ghcr.io/<owner>/darkp2p:X.Y.Z` (and `:latest`), and creates a GitHub release whose notes give the image digest and the CSP hash of the page's inline script. After the first release, check the package's visibility under the repository's *Packages*: a new GHCR package can start private, and only a public one can be pulled without logging in.
+
+The CSP hash lets anyone check that the page a server sends is the released one: compare the `'sha256-…'` in the release notes with the `Content-Security-Policy` header of the live site, or recompute it from a checkout with `node scripts/page-hash.mjs`. A self-hosted install can pin the published image by digest instead of building it.
 
 ## License
 

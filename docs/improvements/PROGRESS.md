@@ -323,3 +323,30 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Open questions:**
   1. The relay byte allowance per client (200 MB a day by default) also applies to people behind one NAT, such as an office or a carrier, who share an address. Pro rooms are exempt, and `RELAY_CLIENT_FREE_MB=0` turns it off.
   2. Per-circuit limits slow down one Tor client but not a determined one: a new circuit is cheap. The shared onion totals remain the real ceiling.
+
+## Phase 6: CI, supply chain and operations
+
+- **Start gate:** `npm run check` PASS, `npm test` 263/263 PASS, `npm run check:compose` PASS.
+- **6.A:** `.github/dependabot.yml`, weekly: npm, GitHub Actions (grouped), Docker (`/` and `/tor`), docker-compose, Gradle (`/android`).
+- **6.B:**
+  - `ci.yml`: top-level `permissions: contents: read`, `persist-credentials: false` on checkout, every action pinned by commit SHA with its version in a comment.
+  - `npm audit --omit=dev` (0 vulnerabilities today).
+  - Trivy scans the built image with the `aquasec/trivy` image pinned by digest; HIGH/CRITICAL with a fix fail the job.
+  - The smoke test polls `/health` for up to 30 s and prints the container log on failure, instead of `sleep 2`.
+  - `codeql.yml`: JavaScript (no build) and Kotlin (Gradle `:app:assembleFullDebug`), on push, pull request and weekly.
+- **6.C:** `browser` job: `npm install --no-save playwright@1.63.0`, Chromium with its system packages, `node --test test/browser.test.mjs`. The android job runs `ChromiumInteropTest` the same way. Playwright stays out of `package.json`.
+- **6.D:** `scripts/backup-onion-keys.sh backup|restore` and a README section.
+  - Backup streams the three key files out of the `tor_data` volume as the `tor` user into a 0600 archive. It never overwrites an existing one.
+  - Restore first checks that the archive holds exactly `hostname`, `hs_ed25519_public_key` and `hs_ed25519_secret_key`, all regular files, with a valid v3 hostname. It then stops tor, writes the keys as root, sets `tor:tor` ownership and 700/600 modes, and starts tor.
+  - Checked against a stand-in tor container (Alpine, `tor` user, real compose volume). The secret key survived `docker compose down -v` byte for byte, and the ownership and modes came back right. Tested from another working directory too.
+- **6.E:** `.github/workflows/release.yml` on `v*` tags.
+  - It checks the tag against `package.json`, runs audit, check and tests, then builds and pushes `ghcr.io/<owner>/darkp2p:<version>` and `:latest` with OCI labels.
+  - It runs `gh release create` with notes giving the image digest and the page's CSP hash.
+  - New `scripts/page-hash.mjs`. README section "CI and Releases" covers how to cut a release. No tag was pushed.
+- **Tests:** 263 → 266 (`test/scripts.test.mjs`: page hash; backup and restore through a stand-in `docker`; restore refuses bad archives without touching docker).
+- **End gate:** `npm run check` PASS, `npm test` 266/266 PASS (including the 2 browser tests, run here against the local Playwright), `npm run check:compose` PASS. `android/` was not touched.
+- **SKIPPED / NOT VERIFIED HERE:**
+  - The image build and the Trivy scan could not run in this sandbox: its HTTPS proxy re-signs TLS, so `npm ci` inside the build and Trivy's database download both fail certificate checks. The pull request's CI run is the first real check of both.
+  - The release workflow has not run; it needs a pushed tag.
+  - The pull request is also the first CI run of Phases 0–5 (CI runs on pull requests and on `main` only), including the Android SDK modules.
+

@@ -151,6 +151,10 @@ The review found that one client can make the server run out of memory. Every ro
   * Version tags, and a release workflow that publishes the image to GHCR with its digest.
   * Record the CSP hash of the main script in the release notes. Phase 8.A builds on this.
 * **Gate:** the standard gate and the workflow passing on a pull request.
+* **As built:**
+  * Trivy runs as its own image pinned by digest (`aquasec/trivy:0.77.0@sha256:…`), not through a third-party action. It fails on HIGH or CRITICAL findings that have a fix.
+  * 6.C: a `browser` job runs `test/browser.test.mjs`, which drives `test/interop/chromium.mjs`. The android job also installs Playwright and sets `DARKP2P_CHROMIUM=1`, so `ChromiumInteropTest` runs too.
+  * 6.E: `scripts/page-hash.mjs` computes the hash; `test/baseline.test.mjs` uses the same function, so the published hash and the served CSP cannot drift apart. The release job refuses a tag that does not match `package.json`.
 
 ## Phase 7: Site pages
 
