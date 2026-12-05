@@ -202,6 +202,44 @@ jobs:
           name: installers-windows
           path: dist
 
+      # The MSI goes first, on a clean machine: an NSIS uninstall keeps the
+      # install folder in HKCU\Software\darkp2p\darkp2p, and a later MSI
+      # installs there instead of Program Files (Tauri's installers follow a
+      # previous install's folder). The MSI installs for every user into
+      # Program Files.
+      - name: MSI quiet install, run and uninstall
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Resolve-Path "dist\darkp2p-$env:VERSION-windows-x64.msi").Path
+          $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'msi-install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content msi-install.log -Tail 60; throw "msiexec /i exited with $($p.ExitCode)" }
+          $dir = Join-Path $env:ProgramFiles 'darkp2p'
+          foreach ($f in 'darkp2p.exe', 'darkp2p-app.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is not installed in $dir" }
+          }
+          $got = & (Join-Path $dir 'darkp2p.exe') --version
+          if ($got -ne "darkp2p $env:VERSION") { throw "darkp2p --version printed '$got'" }
+          Write-Output "darkp2p --version -> $got"
+          foreach ($k in 'HKLM:\Software\Classes\darkp2p\shell\open\command',
+                         'HKLM:\Software\Classes\*\shell\darkp2p.send\command',
+                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send\command') {
+            $v = (Get-Item -LiteralPath $k).GetValue('')
+            if ($v -notlike '*darkp2p-app.exe*') { throw "$k is '$v'" }
+            Write-Output "$k -> $v"
+          }
+          $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
+          if (Test-Path (Join-Path $dir 'darkp2p.exe')) { throw 'darkp2p.exe is still there after uninstall' }
+          foreach ($k in 'HKLM:\Software\Classes\darkp2p',
+                         'HKLM:\Software\Classes\*\shell\darkp2p.send',
+                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send') {
+            if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
+          }
+          Write-Output 'MSI installs, runs and uninstalls cleanly'
+
       # NSIS installs per user, silently, into %LOCALAPPDATA%\darkp2p.
       - name: NSIS silent install, run and uninstall
         shell: pwsh
@@ -237,40 +275,6 @@ jobs:
             if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
           }
           Write-Output 'NSIS installs, runs and uninstalls cleanly'
-
-      # The MSI installs for every user into Program Files.
-      - name: MSI quiet install, run and uninstall
-        shell: pwsh
-        env:
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path "dist\darkp2p-$env:VERSION-windows-x64.msi").Path
-          $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'msi-install.log' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { Get-Content msi-install.log -Tail 60; throw "msiexec /i exited with $($p.ExitCode)" }
-          $dir = Join-Path $env:ProgramFiles 'darkp2p'
-          foreach ($f in 'darkp2p.exe', 'darkp2p-app.exe') {
-            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is not installed in $dir" }
-          }
-          $got = & (Join-Path $dir 'darkp2p.exe') --version
-          if ($got -ne "darkp2p $env:VERSION") { throw "darkp2p --version printed '$got'" }
-          Write-Output "darkp2p --version -> $got"
-          foreach ($k in 'HKLM:\Software\Classes\darkp2p\shell\open\command',
-                         'HKLM:\Software\Classes\*\shell\darkp2p.send\command',
-                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send\command') {
-            $v = (Get-Item -LiteralPath $k).GetValue('')
-            if ($v -notlike '*darkp2p-app.exe*') { throw "$k is '$v'" }
-            Write-Output "$k -> $v"
-          }
-          $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
-          if (Test-Path (Join-Path $dir 'darkp2p.exe')) { throw 'darkp2p.exe is still there after uninstall' }
-          foreach ($k in 'HKLM:\Software\Classes\darkp2p',
-                         'HKLM:\Software\Classes\*\shell\darkp2p.send',
-                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send') {
-            if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
-          }
-          Write-Output 'MSI installs, runs and uninstalls cleanly'
 
   smoke-linux:
     needs: [meta, build]
@@ -331,7 +335,7 @@ jobs:
   assemble-dry-run:
     if: needs.meta.outputs.release != 'true'
     needs: [meta, build]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04   # minisign is packaged from 24.04 on
     env:
       SOURCE_DATE_EPOCH: ${{ needs.meta.outputs.epoch }}
     steps:
@@ -399,7 +403,7 @@ jobs:
   release:
     if: needs.meta.outputs.release == 'true'
     needs: [meta, build, reproducible, smoke-windows, smoke-linux]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04   # minisign is packaged from 24.04 on
     # Settings > Environments > desktop-release: required reviewers, tags
     # desktop-v* only. The updater key exists only there (decision D-3).
     environment: desktop-release
