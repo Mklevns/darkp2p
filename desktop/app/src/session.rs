@@ -568,7 +568,12 @@ async fn drive(
 
 async fn on_command(s: &mut Session, room: &Room, command: Command) -> Option<End> {
     match command {
-        Command::Send(paths) => s.enqueue(paths),
+        Command::Send(paths) => {
+            s.enqueue(paths);
+            // A ready, idle room sends no new snapshot: offer now.
+            offer_if_idle(s, room).await;
+            s.redraw(true);
+        }
         Command::ClearQueue => {
             s.outbox.queue.clear();
             s.dirty = true;
@@ -674,6 +679,8 @@ async fn on_update(s: &mut Session, room: &Room, update: RoomUpdate, accepting: 
         RoomUpdate::Offered(offered) => {
             s.outbox.offered(offered);
             s.dirty = true;
+            // After a refusal the room may stay as it was: offer the next one.
+            offer_if_idle(s, room).await;
             s.redraw(true);
         }
         RoomUpdate::Chat(event) => {
@@ -705,13 +712,9 @@ async fn on_update(s: &mut Session, room: &Room, update: RoomUpdate, accepting: 
                 s.ui.busy(active);
             }
             accept_incoming(s, room, &snap, accepting).await;
-            let send_now =
-                snap.can_send && s.outbox.in_flight.is_none() && s.outbox.offering.is_none();
             s.last = Some(snap);
             s.dirty = true;
-            if send_now {
-                offer_next(s, room).await;
-            }
+            offer_if_idle(s, room).await;
             s.redraw(state_changed);
         }
     }
@@ -768,6 +771,16 @@ async fn accept_incoming(
             }
         }
         _ => *accepting = false,
+    }
+}
+
+/// Offers the next file of the queue when the room can send and nothing is
+/// on its way. Snapshots come only when the room changes, so this also runs
+/// when a file is queued and when an offer is answered.
+async fn offer_if_idle(s: &mut Session, room: &Room) {
+    let can_send = s.last.as_ref().is_some_and(|l| l.can_send);
+    if can_send && s.outbox.in_flight.is_none() && s.outbox.offering.is_none() {
+        offer_next(s, room).await;
     }
 }
 
