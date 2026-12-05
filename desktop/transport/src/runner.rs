@@ -13,8 +13,8 @@ use std::time::Instant;
 use futures_util::StreamExt;
 use protocol::link::RoomLink;
 use protocol::room::{
-    Bytes, ChannelKind, ChannelRef, ChatFailure, CloseCause, LocalPolicy, RoomEffect, RoomEnv,
-    RoomEvent, RoomInput, RoomMachine, RoomState, TimerId, TransferProgress,
+    Bytes, ChannelKind, ChannelRef, ChatFailure, CloseCause, Hidden, LocalPolicy, RoomEffect,
+    RoomEnv, RoomEvent, RoomInput, RoomMachine, RoomState, TimerId, TransferProgress,
 };
 use protocol::signaling::ServerMessage;
 use tokio::sync::mpsc;
@@ -80,6 +80,9 @@ pub enum RoomUpdate {
     Snapshot(RoomSnapshot),
     Notice(RoomEvent),
     Chat(ChatEvent),
+    /// What the room did with the file of the last [`Room::offer`], in order
+    /// with the other updates (after the snapshot that shows a taken file).
+    Offered(Offered),
 }
 
 pub struct RoomOptions {
@@ -158,8 +161,23 @@ impl RoomEnv for SystemEnv {
 
 enum Msg {
     Input(RoomInput),
+    /// A `SendFile` whose sender learns what the room did with it, from a
+    /// [`RoomUpdate::Offered`].
+    Offer(RoomInput),
     Timer(TimerId, u64),
     Close,
+}
+
+/// What the room did with an offered file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// A transfer started for it.
+    Taken,
+    /// The room was not ready (the peer had just left, say), or has closed:
+    /// offer it again once a snapshot says the room can send.
+    NotReady,
+    /// The room refused it, with a notice (too large, does not fit the relay).
+    Refused,
 }
 
 /// The handle the host keeps: post inputs, read updates, close.
@@ -167,12 +185,16 @@ enum Msg {
 pub struct Room {
     inbox: mpsc::Sender<Msg>,
     task: JoinHandle<()>,
+    /// The file worker. It ends once the loop has ended (its job queue
+    /// closes) and its current job is done.
+    io_task: JoinHandle<()>,
 }
 
 impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Input(_) => "Input",
+            Self::Offer(..) => "Offer",
             Self::Timer(..) => "Timer",
             Self::Close => "Close",
         })
@@ -207,7 +229,7 @@ impl Room {
         let (inbox, rx) = mpsc::channel(INBOX_CAPACITY);
         let (updates, updates_rx) = mpsc::channel(UPDATES_CAPACITY);
         let (jobs, jobs_rx) = mpsc::channel(IO_QUEUE_CAPACITY);
-        tokio::spawn(io_worker(io, jobs_rx, inbox.clone()));
+        let io_task = tokio::spawn(io_worker(io, jobs_rx, inbox.clone()));
         let runner = Runner {
             machine,
             endpoint,
@@ -225,7 +247,14 @@ impl Room {
             last: None,
         };
         let task = tokio::spawn(runner.run(rx));
-        Ok((Room { inbox, task }, updates_rx))
+        Ok((
+            Room {
+                inbox,
+                task,
+                io_task,
+            },
+            updates_rx,
+        ))
     }
 
     /// A user action. A policy that asks for WebRTC where this room has none
@@ -234,17 +263,41 @@ impl Room {
         let _ = self.inbox.send(Msg::Input(input)).await;
     }
 
-    /// Leaves the room and releases everything.
+    /// Offers a file (as `RoomInput::SendFile`). What the room did with it
+    /// comes back as a [`RoomUpdate::Offered`]: the host keeps reading
+    /// updates meanwhile, so the loop is never stuck sending one to a host
+    /// that waits for it. A host that prepared the file keeps it for its next
+    /// offer after [`Offered::NotReady`]. Nothing comes back if the room has
+    /// closed.
+    pub async fn offer(&self, name: Hidden, size: u64, mime: String) {
+        let input = RoomInput::SendFile { name, size, mime };
+        let _ = self.inbox.send(Msg::Offer(input)).await;
+    }
+
+    /// Leaves the room and releases everything. Returns once no job of this
+    /// room can still touch the host's files: a host that reuses its
+    /// [`TransferIo`] for the next room (whose transfer numbers start again)
+    /// never sees a late write, commit or read from this one.
     pub async fn close(self) {
         let _ = self.inbox.send(Msg::Close).await;
         let _ = self.task.await;
+        // The loop has ended and dropped its job sender, and the inbox has no
+        // reader: the worker finishes the job it may be running, then stops
+        // without starting another.
+        let _ = self.io_task.await;
     }
 }
 
 struct Socket {
     out: OutQueue,
     task: JoinHandle<()>,
+    /// Ends (sent or dropped) once the writer has written what was queued.
+    drained: tokio::sync::oneshot::Receiver<()>,
 }
+
+/// How long leaving the room waits for a socket's queued frames (the last may
+/// be the completion or an abort the peer must see) before closing it.
+const SOCKET_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 enum Job {
     Read {
@@ -307,6 +360,10 @@ impl Job {
 
 async fn io_worker(io: SharedIo, mut jobs: mpsc::Receiver<Job>, inbox: mpsc::Sender<Msg>) {
     while let Some(job) = jobs.recv().await {
+        // The room has closed: jobs still queued belong to nobody.
+        if inbox.is_closed() {
+            return;
+        }
         let io = io.clone();
         let fallback = job.failure();
         let result = tokio::task::spawn_blocking(move || match io.lock() {
@@ -356,6 +413,7 @@ impl Runner {
                     None => break,
                 },
             };
+            let mut offered = None;
             let effects = match msg {
                 Msg::Close => break,
                 Msg::Input(input) => {
@@ -375,6 +433,20 @@ impl Runner {
                     };
                     self.machine.handle(input)
                 }
+                Msg::Offer(input) => {
+                    let ready = self.machine.can_send();
+                    let before = self.machine.outgoing().map(|t| t.transfer);
+                    let effects = self.machine.handle(input);
+                    let after = self.machine.outgoing().map(|t| t.transfer);
+                    offered = Some(if after.is_some() && after != before {
+                        Offered::Taken
+                    } else if ready {
+                        Offered::Refused
+                    } else {
+                        Offered::NotReady
+                    });
+                    effects
+                }
                 Msg::Timer(id, generation) => {
                     match self.timers.get(&id) {
                         Some((g, _)) if *g == generation => {}
@@ -385,6 +457,11 @@ impl Runner {
                 }
             };
             if !self.execute(effects).await {
+                break;
+            }
+            if let Some(o) = offered
+                && !self.update(RoomUpdate::Offered(o)).await
+            {
                 break;
             }
         }
@@ -579,6 +656,7 @@ impl Runner {
 
     fn open_signaling(&mut self, id: u64) {
         let (out, out_rx) = relay::queue();
+        let (drained_tx, drained) = tokio::sync::oneshot::channel();
         let endpoint = self.endpoint.clone();
         let profile = self.profile.clone();
         let poster = self.inbox_poster();
@@ -598,9 +676,13 @@ impl Runner {
             };
             let (sink, mut stream) = ws.split();
             let writer_poster = poster.clone();
-            let writer = tokio::spawn(relay::write_loop(sink, out_rx, async move |token| {
-                writer_poster.post(RoomInput::FrameSent { token }).await;
-            }));
+            let writer = tokio::spawn(async move {
+                relay::write_loop(sink, out_rx, async move |token| {
+                    writer_poster.post(RoomInput::FrameSent { token }).await;
+                })
+                .await;
+                let _ = drained_tx.send(());
+            });
             // Abort the writer with this task, so a closed room keeps nothing running.
             let _writer = AbortOnDrop(writer);
             poster.post(RoomInput::SignalingOpened { socket: id }).await;
@@ -633,7 +715,7 @@ impl Runner {
                 .post(RoomInput::SignalingClosed { socket: id, cause })
                 .await;
         });
-        self.sockets.insert(id, Socket { out, task });
+        self.sockets.insert(id, Socket { out, task, drained });
     }
 
     async fn shutdown(&mut self) {
@@ -643,9 +725,20 @@ impl Runner {
         for c in closing {
             c.await;
         }
-        for (_, s) in self.sockets.drain() {
-            s.task.abort();
-        }
+        // Closing the queue lets each writer finish what is queued, then
+        // close its socket; a writer that cannot is stopped after the bound.
+        let sockets: Vec<_> = self.sockets.drain().map(|(_, s)| s).collect();
+        let waits: Vec<_> = sockets
+            .into_iter()
+            .map(|s| {
+                drop(s.out);
+                async move {
+                    let _ = tokio::time::timeout(SOCKET_FLUSH_TIMEOUT, s.drained).await;
+                    s.task.abort();
+                }
+            })
+            .collect();
+        futures_util::future::join_all(waits).await;
         for (_, (_, task)) in self.timers.drain() {
             if let Some(task) = task {
                 task.abort();
@@ -705,5 +798,49 @@ mod tests {
             RoomUpdate::Chat(ChatEvent::Received("hello".into()))
         );
         assert!(!chat.contains("hello"), "{chat}");
+    }
+
+    /// Counts the jobs that reached the host's files.
+    struct Counting(Arc<Mutex<u32>>);
+
+    impl TransferIo for Counting {
+        fn read(&mut self, _: u64, _: u64, length: usize) -> io::Result<Vec<u8>> {
+            *self.0.lock().unwrap() += 1;
+            Ok(vec![0; length])
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> io::Result<()> {
+            *self.0.lock().unwrap() += 1;
+            Ok(())
+        }
+        fn commit(&mut self, _: u64) -> io::Result<()> {
+            *self.0.lock().unwrap() += 1;
+            Ok(())
+        }
+        fn discard(&mut self, _: u64) -> io::Result<()> {
+            *self.0.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn jobs_left_by_a_closed_room_never_run() {
+        let count = Arc::new(Mutex::new(0));
+        let io: SharedIo = Arc::new(Mutex::new(Counting(count.clone())));
+        let (inbox, mut inbox_rx) = mpsc::channel(4);
+        let (jobs, jobs_rx) = mpsc::channel(4);
+        let worker = tokio::spawn(io_worker(io, jobs_rx, inbox));
+        jobs.send(Job::Commit { transfer: 1 }).await.unwrap();
+        assert!(matches!(
+            inbox_rx.recv().await,
+            Some(Msg::Input(RoomInput::SinkCommitted { transfer: 1 }))
+        ));
+        // The room closes with jobs still queued.
+        drop(inbox_rx);
+        for transfer in 1..=3 {
+            jobs.send(Job::Discard { transfer }).await.unwrap();
+        }
+        drop(jobs);
+        worker.await.unwrap();
+        assert_eq!(*count.lock().unwrap(), 1);
     }
 }

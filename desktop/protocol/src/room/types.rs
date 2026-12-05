@@ -495,6 +495,9 @@ pub struct Ready {
 /// One direction's transfer, for display.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TransferProgress {
+    /// This side's number for the transfer: the `transfer` of its I/O
+    /// effects, so a file store can tell a retry's jobs from stale ones.
+    pub transfer: u64,
     pub name: String,
     pub size: u64,
     pub bytes_done: u64,

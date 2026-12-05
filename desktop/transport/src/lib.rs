@@ -2,6 +2,7 @@
 //! dialer: the I/O that carries out the protocol crate's room machine.
 
 pub mod endpoint;
+pub mod http;
 pub mod ice_filter;
 pub mod relay;
 pub mod runner;
@@ -11,6 +12,7 @@ pub mod webrtc;
 
 pub use endpoint::{NetworkProfile, ServerEndpoint};
 pub use runner::{
-    ChatEvent, Room, RoomOptions, RoomSnapshot, RoomUpdate, SharedIo, StartError, TransferIo,
+    ChatEvent, Offered, Room, RoomOptions, RoomSnapshot, RoomUpdate, SharedIo, StartError,
+    TransferIo,
 };
 pub use webrtc::RtcSupport;

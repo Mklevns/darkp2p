@@ -413,6 +413,49 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * A 10 000-file folder.
   * Hostile-name and tar-traversal unit tests.
   * A simulated full disk.
+* **As built:**
+  * **Dependencies** (`storage`): `fs4` 1.1 (free space with no `unsafe`, through rustix; the workspace forbids `unsafe`), `sha2` 0.10 (the copy `protocol` already uses) and getrandom. `fs4` brings a second `windows-link`, which `cargo deny` warns about but allows: it is not a crypto crate.
+  * **Modules:** `names` (safe names, free names, the `\\?\` destination), `hash`, `space`, `sink`, `source` and `tar`. `cli/src/files.rs` is now a thin `TransferIo` over them.
+  * **Receiving** (`sink.rs`):
+    * Chunks go to a hidden `.darkp2p-<random>.part` through a 1 MiB write buffer. The runner's file queue (1 024 operations, D2) and the transfer's credit window bound what waits in memory.
+    * At commit the part file is flushed and fsynced, a free final name is reserved with an exclusive create, the part file is renamed over it, and the directory is fsynced (Linux and macOS).
+    * A part file that is not committed is deleted, also on drop.
+    * A write error (`ENOSPC` included) is `SinkFailed`, which the machine already turns into an abort with `disk` (D1).
+  * **Free space** (`space.rs`): an offer is declined with `size` unless it leaves 64 MiB free. With `--extract`, a `.tar` must fit twice, since the unpacked folder sits beside the archive until the archive is deleted. The CLI keeps waiting after a decline; the sender sees the page's "too large for the peer" notice.
+  * **Destination:** `names::destination` canonicalizes the directory once. On Windows that is the `\\?\` form, so paths under it may pass 260 characters without a per-path prefix.
+  * **SHA-256** (`hash.rs`):
+    * Taken over the bytes as they are written or read. The CLI prints `sha256 <hex>` before `sent n/m` and `saved n/m`.
+    * A chunk read twice (a retry) is hashed once. A read that skips ahead leaves no hash rather than a wrong one.
+  * **Sending** (`source.rs`): a file's size and modification time are checked again at its last byte, and a shorter file fails the read. Either way the transfer ends with `ChunkReadFailed` rather than sending a file that is not the one offered.
+  * **Folders** (`tar.rs`, decision D-5):
+    * `TarSource::scan` lists the folder once without following links, in name order, and lays the archive out. Its exact size is known before the offer, and any byte range is produced on demand (`read_at`), holding one open file at a time.
+    * Each file is checked when opened (on Unix, the device and inode listed, so a file swapped for a link is not read) and at its last byte (size and modification time), as single files are.
+    * The format is POSIX ustar, with pax records for paths over 100 bytes or not ASCII (Windows' tar reads a bare ustar name in the console code page) and sizes past 8 GiB. A `\` in a Unix name is written as `_`.
+    * Every entry has mtime 0, uid and gid 0, no owner names, and mode 644 or 755: nothing about the sender's machine but names and content.
+    * Links and special files are left out, and the CLI says how many. Past 100 000 entries, 64 levels or 4 096-byte paths the folder is refused before the offer.
+  * **Unpacking** (`tar::extract`, `receive --extract`):
+    * The archive is unpacked into a hidden staging folder, then moved to a free name: its single top folder's name, or the archive's.
+    * Only regular files and folders are made, each name through `safe_component` (`safe_file_name` that keeps a leading dot). Nothing is ever created as a link, so nothing can lead out of the staging folder.
+    * Two folders whose safe names are the same (`a?` and `a*`) stay two folders, `a_` and `a_ (2)`.
+    * The whole archive is refused, and nothing is left, on any of:
+      * an absolute path, a drive letter, a `..` (with `/` or `\\` as separator);
+      * a symbolic or hard link, a device or a FIFO, an unknown entry type;
+      * a bad checksum, or a pax or long-name record over 64 KiB, or a global pax `path` or `size`;
+      * more than 100 000 entries, 64 levels or 4 096-byte paths, or more content than the archive's own size.
+    * A refused or failed archive is kept, and the CLI says so. An unpacked one is deleted.
+  * **Hostile names** (`names.rs`, for files and for each folder entry):
+    * Removed: direction and zero-width characters (U+200B–200F, 202A–202E, 2060–2064, 2066–2069, 061C, FEFF).
+    * Replaced with `_`: separators and characters Windows refuses.
+    * Trimmed: leading dots (files only), and trailing dots and spaces.
+    * Prefixed with `_`: reserved device names, with any extension (`CON`, `nul.txt`, `COM1`–`COM9`, `COM¹`–`COM³`, `LPT…`, `CONIN$`).
+    * Length: at most 200 bytes, with the extension kept.
+  * **Closing a WebRTC connection** (`transport`, found by this gate): the queued frames are written and the DataChannel drained before the connection closes, within the 3 s close timeout. Otherwise an abort sent just before exit (such as `disk`) could be lost.
+  * **Queue:** `send` already took several paths one after another (D2), and now folders among them. The page's queue (4.A) is unchanged.
+  * **Gate** (`test/interop/desktop.mjs`, three new tests):
+    * **Large file:** both ways with the page; the CLI's peak resident memory is read from `/proc`, and both sides' SHA-256 must match. The size is `DARKP2P_BIG_MB`: 256 in CI, 4 096 for this phase's gate (run with the release build; see PROGRESS).
+    * **Folder:** a 10 001-file folder from the CLI is one `.tar` that the browser downloads and the system `tar` lists and unpacks to the same tree. CLI to CLI with `--extract`, the same folder appears with no archive left.
+    * **Full disk:** on a 640 MB tmpfs, a 512 MB file that would not leave 64 MB is declined with `size`. Once room is made, the disk is filled as soon as the part file appears: the CLI aborts with `disk`, the page shows it, and no part file is left.
+      * In CI the tmpfs comes from passwordless sudo; `DARKP2P_REQUIRE_TMPFS=1` makes that test fail rather than skip if it cannot mount one.
 
 ### Phase D4: Desktop app and OS integration
 * **Goal:** the everyday app on both OSes.
@@ -437,6 +480,25 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * Unit tests for the poller schedule (5 min, 48 h, `partially_paid`), the deep-link parser (the fragment is never forwarded) and the keychain wrapper (against a mock).
   * A Tauri IPC allowlist test.
   * A written manual QA checklist run on Windows 11, Windows 10, Ubuntu 24.04 (GNOME, Wayland) and Fedora or KDE (X11), recorded in PROGRESS.
+* **As built:**
+  * **Where things live** (differs from *Files* above):
+    * `os-integration`: `deeplink` (arguments and links), `keychain` (a `SecretStore` trait, the system store, a mock in tests), `claims` (the poller's schedule as pure functions), `notify` (notification text), `inhibit` (sleep) and `shell` ("Send with darkp2p" entries).
+    * `app`: the tray (`tray.rs`) and single instance live here, because both are Tauri plugins or APIs. `session.rs` is the CLI's room driver kept running (queue, history, chat, privacy switches); `pro.rs` reads the checkout and claim answers; `qr.rs` is a Rust port of the page's 4.D encoder and matches all of `test/vectors/v3.json`'s QR vectors (the `qrcode` crate chose other masks for 7 of 15).
+    * `transport::http`: a small HTTP/1.1 client over the signaling dialer (direct or SOCKS5h, rustls), for `/api/checkout` and `/api/claim` only. Responses are capped at 64 KiB.
+  * **Tauri 2.13** with the single-instance (deep-link feature), deep-link, notification, dialog and opener plugins. There is no bundler: the window is plain `ui/{index.html,app.js,style.css}` with `withGlobalTauri`, a strict CSP (`script-src 'self'`, no inline script or eval, `connect-src` IPC only) and `freezePrototype`.
+  * **IPC allowlist:** the 22 commands are listed once in `src/command_names.rs`. `build.rs` makes an `allow-<name>` permission of each, and `capabilities/main.json` grants exactly those plus event listening, to the `main` window only. A test checks that list against the `#[tauri::command]` functions, `generate_handler!` and the capability file, that no other capability file exists, and the CSP.
+  * **Links:** `darkp2p://<host>[:port]#<room>:<key>` maps to `https://` (`http://` for `.onion`, `127.0.0.1` and `localhost`); pasted `https://` links work too. Every link, from a click, a second launch, `darkp2p open` or a paste, is held until the user answers "Join a darkp2p room on <server>?". The scheme is registered at run time on Linux and Windows (D5's installers will register it too).
+  * **CLI:** `darkp2p open <link> | <path>...` starts the sibling `darkp2p-app`, which hands over to the running one. `send` and `receive` stay headless.
+  * **Keychain:** Windows Credential Manager through `keyring` 3; on Linux the Secret Service through `dbus-secret-service` 4 over libdbus (which the webview already links), with a plain session: any process of the user can read the item through the API anyway, and the encrypted session would add a second set of crypto crates. With no Secret Service, the token and a pending claim are kept in memory (at most 8 tokens) and the Pro panel says so; nothing is written to disk.
+  * **Claim poller:** the claim is saved before the invoice opens. It is polled every 5 minutes (or the server's `Retry-After`, up to 1 h) until 48 h after the checkout, across restarts; `partially_paid` is told once per run of the app. In Tor mode the invoice link is shown to copy, not opened in the clearnet browser, and claims go over Tor.
+  * **Close and tray:** with a tray, closing hides the window and transfers go on (Quit is in the tray menu). Without one (GNOME Wayland without AppIndicator), closing during a transfer minimizes instead.
+  * **Sleep:** `keepawake` (`SetThreadExecutionState` on a dedicated thread; logind on Linux), falling back to `systemd-inhibit`. If neither works, the log says the computer may sleep.
+  * **Notifications** only while the window is not in front, and with no file names unless "Show file names in notifications" is on.
+  * **"Send with darkp2p"** is installed per user from Settings (`HKCU` verb for `*` and `Directory`, a Send To shortcut; a Nautilus script and a Dolphin service menu under `$XDG_DATA_HOME`). D5's packages add the system-wide copies.
+  * **`cargo deny` exceptions** (in `deny.toml`, with reasons):
+    * RUSTSEC-2026-0370, 0371 and 0372: `zvariant`, `zbus_names` and `zvariant_derive` are unmaintained (merged into zbus 6). They come through zbus 5 in Tauri's plugins and `keepawake`.
+    * `sha2` 0.11 and `digest` 0.11 are allowed beside 0.10: Tauri 2.13's `wry` and `tauri-codegen` hash Tauri's own assets with them. `protocol`'s `sha2` 0.10 remains the only one that touches files, keys or frames. Tauri 2.12 was tried and has the same codegen dependency plus an unmaintained `proc-macro-error`.
+  * **Not done in D4:** the WebView2 bootstrapper (D5's NSIS installer) and the manual QA run (`docs/improvements/D4-QA.md`), which needs the four desktops.
 
 ### Phase D5: Packaging and release pipeline
 * **Goal:** signed, checksummed artifacts from a tag, with no hand steps.

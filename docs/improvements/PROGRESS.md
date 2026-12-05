@@ -495,3 +495,113 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - The interop file's `Origin` regex escapes every regex metacharacter in the host (CodeQL).
   - Not changed: a malformed frame on the peer's chat stream still aborts an incoming file. The page and Android do the same, so changing only the desktop would break parity; this is left as a separate cross-client task.
   - Gates: cargo 122/122 with fmt, clippy, purity and deny; npm 272/272; interop 13/13.
+
+## Phase D3: storage and transfer features (Track D)
+
+- **Start gate:** passed on f9eb4bd before any change. npm 272/272, cargo 122/122 with fmt, clippy, purity (and self-test) and deny, interop 13/13. PR #39 was green on that commit.
+- **storage** (`desktop/storage`): `names`, `hash`, `space`, `sink`, `source` and `tar`; PLAN D3 "As built" has the details. The CLI's file code is now a thin `TransferIo` over it.
+  - **Dependencies:** `fs4` 1.1 for free space without `unsafe` (the workspace forbids it); `sha2` 0.10, the copy `protocol` already uses; getrandom. `fs4` brings a second `windows-link`, which `cargo deny` warns about and allows (not a crypto crate). `cargo deny check` passes.
+- **cli:**
+  - `send` takes folders, each sent as one `<folder>.tar`.
+  - `receive --extract` unpacks received archives.
+  - An offer that would leave under 64 MiB free is declined with `size`.
+  - New stdout lines: `sha256 <hex>` for each file sent or saved, and `extracted n files`.
+- **Bounded state** (RULES):
+  - write buffer 1 MiB per incoming file, behind the D2 file queue (1 024 operations) and the credit window;
+  - folder listings capped at 100 000 entries, 64 levels and 4 096-byte paths;
+  - pax and long-name records capped at 64 KiB;
+  - unpacked content capped at the archive's own size;
+  - free-name attempts capped at 1 000.
+- **Logging** (RULES): `Debug` on `PartFile`, `Saved`, `Source`, `TarSource`, `Extracted` and `StreamHash` shows sizes and counts only. The CLI never prints a name or a path; extraction errors carry no path.
+- **Gate:**
+  - **4 GB transfer** (release CLI, `DARKP2P_BIG_MB=4096`; persistent browser profile): CLI to page 256 s and page to CLI 65 s, both SHA-256 matching. The CLI's peak resident memory was 13 MB sending and 11 MB receiving, against a 150 MB limit.
+    - The first run used a fresh browser context and failed. The page streamed into its private storage, which a fresh context keeps in memory with a small quota, and aborted with "Writing to disk failed". The CLI ended cleanly with `ReceiverAborted`.
+    - The test now gives the page a profile on disk (`persistent: true` in `chromium.mjs`). CI runs the same test at 256 MB.
+  - **10 001-file folder:** CLI to page, the browser's download is one archive that the system `tar` lists (10 001 files) and unpacks to the same tree, with the same SHA-256 as the CLI's. CLI to CLI with `--extract`, the same tree appears and no archive is left.
+  - **Hostile names and tar traversal:** storage unit tests cover:
+    - bidi and zero-width characters, `CON`/`nul.txt`/`COM¹`, trailing dots, separators;
+    - `..`, nested `..`, absolute paths, backslash and drive paths, through pax as well;
+    - symbolic and hard links, character devices, FIFOs, unknown types;
+    - a bad checksum, an oversized pax size, a path past 64 levels.
+    Each archive is refused and leaves nothing. Archives we build are also checked against the system `tar`.
+  - **Full disk:** a part-file store that fails with `StorageFull` (unit), and end to end on a 640 MB tmpfs. A 512 MB file that would not leave 64 MB is declined, and the page shows "too large for the peer". Once there is room, the disk is filled as soon as the part file appears: the CLI ends with `ReceiveAborted`, the page logs "Receiver aborted … (disk)", and only the filler is left.
+    - CI mounts the tmpfs through sudo, and `DARKP2P_REQUIRE_TMPFS=1` keeps that test from skipping there.
+  - **Defect the gate found:** in the full suite, the page sometimes never learned of the CLI's `disk` abort and saw only "Send interrupted". The CLI exits as soon as the transfer is aborted. Closing its WebRTC connection aborted the DataChannel writer and closed the connection while the abort frame was still queued.
+    - Fix: on a clean close, `PeerHandle::closed` now closes the frame queue. The writer finishes what is queued, and the task waits until the DataChannel has nothing outstanding before closing the connection, all within the existing 3 s close timeout.
+    - The free-space and direct tests then passed 3 runs of 3, and the whole file passed (below).
+  - **Long paths:** a unit test unpacks and re-reads a path of over 400 characters. On the Windows CI job that goes through the canonicalized `\\?\` destination.
+  - **Not covered:** the CLI ↔ Android run (no SDK here, as in D2).
+- **PR #39 merged before D3 was pushed.** The branch was restarted from `main` and D3 applied on top. It sits on Copilot's bounded DataChannel handoff (PR #40): extra channels are closed, and the one used is flushed before closing.
+- **Copilot's second review of #39** (on f9eb4bd), checked against the code:
+  - **Fixed by D3 itself:** the part file's cleanup on drop, removing the reserved name when the rename fails, and the derived `Debug` on the old `Part`.
+  - **AES key schedule not wiped** (confirmed: `aes` 0.8.4 was built without `zeroize`). `protocol` now enables `aes/zeroize`. A test requires `Aes256: ZeroizeOnDrop`, and it does not build without the feature.
+  - **Truncated names could end in a space or dot:** they are trimmed again after the cut, with two tests.
+  - **`CliIo` derived `Debug`, with the destination path:** it now has its own `Debug`, with counts and redacted parts only, and a test.
+  - **A WebRTC connection that failed to start was not closed:** it is now.
+  - **Hide my IP changed during a transfer ended the CLI** (`SendInterrupted` and `ReceiveInterrupted` were fatal). An interrupted send is now offered again on the new connection, as after a Tor rejoin, and an interrupted receive keeps waiting. Aborts and declines still end the CLI.
+    - New interop test, both ways: Hide my IP is turned on mid-file, and the file arrives over the relay with the same hash.
+    - Against the CLI without the change, the test did not pass (the harness stopped it at its time limit).
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 144/144 PASS (storage 21), purity gate and self-test PASS, `cargo deny check` PASS.
+  - `test/interop/desktop.mjs` (debug CLI, `DARKP2P_REQUIRE_TMPFS=1`): 16/16 PASS in two full runs before the review fixes, and 17/17 after them (4 new in D3).
+  - `DARKP2P_BIG_MB=4096` with the release CLI: PASS.
+  - `android/` was not touched.
+- **Review of PR #42** (Sourcery and Copilot on ab02b71; 23 comments, about 15 distinct findings), checked against the code:
+  - **CI (Windows):** `system_tar_reads_the_archive` failed. Windows' tar read the bare ustar name `é ü.bin` in the console code page. A name that is not ASCII now also goes in a pax `path` record, which every reader takes as UTF-8; the same fix applies to the folders the page receives.
+  - **Fixed:**
+    - A listed file swapped for a symbolic link (or reached through a parent folder replaced by one) was read and sent. On Unix the opened file must have the listed device and inode; on Windows only the modification-time check below applies. A test swaps a file for a link to one outside the folder.
+    - A same-size edit to a file in a sent folder went unnoticed. The modification time is checked as for single files.
+    - Stale I/O jobs of an interrupted receive could write into, or delete, the retry's part file. `TransferProgress` now carries this side's transfer number (local only, not on the wire), and the CLI's and the app's part file is bound to it.
+    - The folder scanner held a directory's whole listing before applying the 100 000-entry cap. It now counts while listing.
+    - A file 64 folders down was sent but refused by the receiver; the scanner now counts the file's name as the receiver does.
+    - Folders whose safe names are the same (`a?` and `a*`) were merged. Each folder of an archive now gets its own (`a_`, `a_ (2)`), with at most 100 000 folders and 16 MiB of names kept.
+    - A name cut to 200 bytes could end as a device name (`CON` and spaces). The device-name check now runs after the cut.
+    - On Linux and macOS an unpacked folder's final name is reserved with an exclusive `mkdir` before the rename, so it can no longer replace another process's empty folder. Windows' rename never replaces a folder.
+    - A Unix name with `\` made the receiver refuse the archive; the sender writes `_` instead.
+    - A global pax header with `path` or `size` is refused rather than ignored.
+    - The free-space check used the offered name to decide whether a `.tar` would be unpacked; it now uses the name it is saved under.
+    - Flushing a DataChannel on close is bounded at 2 s inside the 3 s close timeout, so the connection is always closed.
+    - **Found by the interop run, not by the review:** leaving a room aborted the signaling sockets' writers at once. A relay frame still queued, such as a receiver's completion, could be lost, and the sender ended with `SentUnconfirmed` (the relay-budget test, once in a full run). Each writer now gets up to 2 s to write its queue and close the socket, as the DataChannel does since D3.
+  - **Not changed** (replied on the threads):
+    - A part file's commit renames over its own exclusive reservation; `std::fs::rename` replaces a file on Windows too, and the Windows job passes.
+    - Free space that cannot be read does not refuse the file: some file systems cannot report it, and a full disk still aborts cleanly with `disk` (the D3 gate).
+    - Names that are not UTF-8 are sent lossily rather than refused; unpacking never overwrites, so nothing is lost.
+    - An empty file that grows after being listed is sent as listed.
+    - A commit interrupted before the sender hears of it can be saved twice on a retry. The page and Android behave the same, so a change belongs to all three clients.
+    - An `outstanding_bytes` error ends the flush: the channel is closed and nothing more can leave it.
+  - **Gates:** cargo 152/152 for these fixes alone (8 new tests); with D4, 196/196.
+  - **Second review round** (Copilot on 6e2ebbb; fixed on top of D4, in the CLI and the app alike):
+    - `Room::close` now waits for the room's file worker, and the worker runs no job left queued once its room has closed. A Tor switch makes a new room whose transfer numbers start again while the CLI keeps its I/O state; a late write or commit from the old room could have hit the new room's part file.
+    - A read left from an interrupted send could reach the retry's source and break its running SHA-256 (no `sha256` line). The hash now ignores a read past what it has hashed, so the retry's reads from offset 0 still make it whole.
+    - An offer posted while the room had just stopped being ready (the peer left during a long folder scan) was ignored by the machine, and the send waited for its timeout. `Room::offer` now says whether the room took the file, was not ready, or refused it with a notice; a file not taken stays queued (the CLI keeps it open) and is offered at the next ready snapshot.
+    - The top folder's own name now goes through `safe_component`, so a folder called `..\album` or `C:album` makes an archive the receiver extracts.
+    - A name changed for the archive (a `\`, or not UTF-8) could equal a sibling's (`a\b.txt` and `a_b.txt`), and a standard extractor would overwrite one with the other. Names that need no change keep them; a changed one takes the first free `name (2)`.
+    - **Left open for the maintainer:** a folder swapped for a link after the scan queued it and before it is listed is listed through the link. Closing that needs listing through no-follow directory handles on each platform.
+  - **Third review round** (Copilot on 0301efd, the first review of the D4 app):
+    - `Room::offer` could deadlock: the host waited for its answer while the loop waited for the host to take an update (a busy receive fills the 1 024-update queue). The answer is now an update of its own, `RoomUpdate::Offered`, in order with the others; the CLI and the app keep reading meanwhile and offer nothing else until it comes.
+    - Answering the join prompt joined whatever link was waiting, which another deep link or paste could have replaced. Each waiting join has a number, the window answers by it, and an answer to a replaced join is refused.
+    - Privacy switches went to the session as three commands with `try_send`, so a full queue could drop them while the setting was saved. They are now one `SetPrivacy`, queued with backpressure (outside the state lock). Clearing the queue, the extract setting, files, and token changes are queued the same way.
+    - A token saved or cleared for the configured server was handed to the open room even when that room was on another server. It now reaches the room only if the room's server is the token's.
+    - The invoice opened in the clearnet browser if Tor was turned on during the checkout; the Tor setting is now read just before.
+    - A new download folder only applied to the next room; the open room now saves its next files there (a file being received stays where it started).
+    - Relative `--send` paths from a second launch were read against the running app's directory; they are now resolved against the second launch's.
+    - On Linux, a `systemd-inhibit` that exited at once (no logind, or refused) counted as holding the sleep lock. One that exits within 500 ms is now a failure, retried on the next change.
+    - The privacy switches lived in the room panel, which a room that never started (Tor on, no proxy) never showed, so Tor could not be turned off, nor on before a first join. They are now a box of their own, always shown; a room that cannot start still shows (connecting) with Leave.
+    - A drop of more than 1 000 items was cut to 1 000 silently; it is now refused whole with "send a folder instead", as a launch is.
+    - `Source::open` opened anything that was not a folder, and a FIFO blocks until a writer comes. A FIFO, socket or device is now refused before it is opened.
+    - Text inputs had `outline: none`, which beat the shared `:focus-visible` outline; removed.
+    - A second checkout replaced the one stored claim, so a first invoice paid afterwards could not be collected. As decided by the maintainer, a checkout is now refused while a claim waits (until it is paid or its 48 hours pass), checkouts run one at a time, and the window disables the tier buttons meanwhile.
+
+## Phase D4: desktop app and OS integration (Track D)
+
+- **Start gate:** passed on ab02b71 (PR #42's head) before any change: npm 272/272, check and compose; cargo 144/144 with fmt, clippy, purity (and self-test) and deny.
+- **os-integration:** `deeplink`, `keychain`, `claims`, `notify`, `inhibit`, `shell`; **transport:** `http` (checkout and claim over the signaling dialer, clearnet or SOCKS5h); **app:** the Tauri app (window, tray, single instance, deep links, notifications, drag and drop, claim poller); **cli:** `darkp2p open`. PLAN D4 "As built" has the design and where it differs from the plan.
+- **Dependencies:** Tauri 2.13.0 with the single-instance 2.5.5, deep-link 2.6.3, notification 2.8.1, dialog 2.9.0 and opener 2.7.3 plugins; `keepawake` 0.6.1; `dbus-secret-service` 4.2.0 (Linux); `keyring` 3.6.3, `winreg` 0.56 and `mslnk` 0.1.8 (Windows); `tokio-rustls` 0.26 in transport. `cargo deny check` passes with three advisory ignores (unmaintained zbus 5 helpers) and a `skip` for `sha2`/`digest` 0.11 in Tauri's build-time asset hashing; PLAN D4 "As built" gives the reasons. The ubuntu CI job now installs WebKitGTK, GTK, AppIndicator, librsvg, libdbus and libxdo.
+- **Bounded state** (RULES): send queue 1 000 paths (files waiting for a room too); finished-transfer list 50; session command channel 64; in-memory tokens 8; chat input 16 KiB; the window keeps 200 log lines, 200 chat lines and 200 undelivered chat IDs; HTTP responses 64 KiB, request bodies 1 KiB; settings file 16 KiB; keychain values 8 KiB; links 2 048 bytes; `--send` 1 000 paths.
+- **Logging and storage** (RULES): the app writes no log file and prints nothing but a start failure. `settings.json` holds the download folder, switches, server and Tor port only. Tokens and the pending claim go to the system keychain or memory, never to disk. `Debug` on `JoinRequest`, `Alert`, `Response`, `CheckoutResult`, `Inner`, `AppState` and `SessionHandle` shows no link, token, name or path. Notifications carry no file name unless the user turns that on; the tray tooltip never does.
+  - The deep-link plugin emits a `deep-link://new-url` event, with the link, to the app's own window. The window does not listen for it; nothing leaves the machine.
+- **Tests:** cargo 204/204 with the three review rounds above (196 before the second, 199 before the third); D4 adds 44: os-integration 21 (poller schedule: 576 polls in 48 h, `Retry-After`, `partially_paid` once, expiry; deep-link parser: the fragment stays in the link and `server()` never has it; keychain against a mock, including no Secret Service and a damaged claim; notification text; inhibitor; shell entry contents), transport `http` 5, app 17 (IPC allowlist and CSP, QR vectors, settings, checkout and claim answers, session queue, wording, speed), cli 1 (`open`).
+- **Run here** (Ubuntu container, Xvfb with a D-Bus session, no tray host and no Secret Service): the real app started and rendered; a second launch with a `darkp2p://` link handed over and the window asked before joining; `--send` while not in a room queued the file and sent it after joining. Against a local `server.js`, the CLI sent a 3 MB file to the app over direct WebRTC, and the app sent a file and a folder to `darkp2p receive --extract`; every SHA-256 matched. The Linux scheme handler (`darkp2p-app-handler.desktop`) was written on start. `cargo clippy` for app and cli also passes for `x86_64-pc-windows-gnu`.
+- **Manual QA** (`docs/improvements/D4-QA.md`): **not run**. It needs Windows 11, Windows 10, Ubuntu 24.04 GNOME Wayland and Fedora or KDE X11 desktops, which this environment does not have.
+- **Not covered:** the CLI ↔ Android run (no SDK, as in D2 and D3); the WebView2 bootstrapper (D5).

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>darkp2p</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="container">
+    <h1>DARKP2P // DEAD DROP</h1>
+    <div class="sub">E2E AES-256-GCM + DTLS P2P STREAM • ZERO SERVER STORAGE</div>
+
+    <div class="box join" id="joinBox" hidden>
+      <div class="offer-text" id="joinText"></div>
+      <div class="note">Anyone who has the link can join the room. Join only if you expected it.</div>
+      <div class="row">
+        <button type="button" id="joinYes">Join</button>
+        <button type="button" id="joinNo">Not now</button>
+      </div>
+    </div>
+
+    <div class="box" id="lobby">
+      <div class="label">START OR JOIN A ROOM:</div>
+      <div class="row">
+        <button type="button" id="newRoomBtn">New room</button>
+      </div>
+      <div class="row">
+        <input type="text" id="pasteLink" aria-label="Room link" autocomplete="off" placeholder="Paste a darkp2p link" />
+        <button type="button" id="openLinkBtn">Open</button>
+      </div>
+      <div class="note" id="pendingSend" hidden></div>
+    </div>
+
+    <div class="box" id="privacyBox">
+      <div class="label">PRIVACY (THE OPEN ROOM, AND THE NEXT ONE):</div>
+      <label class="toggle-row">
+        <input type="checkbox" id="forceWsRelay" />
+        Force WebSocket relay (mask IP from peer • 50 MB free / 500 MB Pro)
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="hideIpToggle" />
+        Hide my IP from peer (TURN relay with Pro, else WebSocket relay • disables direct P2P)
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="torToggle" />
+        Connect through Tor (a Tor proxy on this computer • relay only, no direct P2P)
+      </label>
+    </div>
+
+    <section id="room" hidden>
+      <div class="status-bar" aria-live="polite">
+        <span class="badge" id="modeBadge"></span>
+        <span class="badge" id="ipBadge"></span>
+        <span class="badge" id="sasBadge" hidden></span>
+      </div>
+      <div class="note" id="sasNote" hidden>Compare the safety number with the other person over a call or in person. If it differs, someone is in the middle: leave the room.</div>
+
+      <div class="box">
+        <div class="label">SHARE LINK WITH PEER:</div>
+        <div class="row">
+          <input type="text" id="shareUrl" readonly aria-label="Share link" />
+          <button type="button" id="copyBtn">Copy</button>
+          <button type="button" id="clearClipBtn" hidden>Clear clipboard</button>
+          <button type="button" id="qrBtn" aria-expanded="false" aria-controls="qrBox">QR</button>
+        </div>
+        <div id="qrBox" class="qr-box" hidden>
+          <canvas id="qrCanvas" role="img" aria-label="QR code of the share link"></canvas>
+          <div class="note">Scan it with the other device's camera. Like the link, it opens the room for whoever scans it: show it only to the person you are sending to.</div>
+        </div>
+        <div class="row actions">
+          <button type="button" id="reconnectBtn" hidden>Reconnect</button>
+          <button type="button" id="resumeRelayBtn" hidden>Use the relay</button>
+          <button type="button" id="leaveBtn">Leave room</button>
+        </div>
+      </div>
+
+      <div class="box dropzone" id="dropzone">
+        <div id="dropLabel"></div>
+        <div class="row">
+          <button type="button" id="pickFilesBtn">Send files…</button>
+          <button type="button" id="pickFolderBtn">Send a folder…</button>
+        </div>
+        <div class="note">Or drop files and folders on this window.</div>
+        <div id="txBox" hidden>
+          <div class="offer-text" id="txLabel"></div>
+          <progress id="progress" value="0" max="100" aria-label="Send progress"></progress>
+          <div class="xfer-stats" id="txStats"></div>
+          <button type="button" id="cancelBtn" class="cancel-btn">Cancel send</button>
+        </div>
+        <div id="queueBox" hidden>
+          <div class="label" id="queueLabel"></div>
+          <ul class="list" id="queueList"></ul>
+          <button type="button" id="clearQueueBtn" class="cancel-btn">Clear queue</button>
+        </div>
+      </div>
+
+      <div class="box rx-panel" id="rxPanel" hidden>
+        <div class="offer-text" id="rxLabel"></div>
+        <progress id="rxProgress" value="0" max="100" aria-label="Receive progress"></progress>
+        <div class="xfer-stats" id="rxStats"></div>
+        <button type="button" id="cancelRxBtn" class="cancel-btn">Cancel receive</button>
+      </div>
+
+      <div class="box" id="historyBox" hidden>
+        <div class="label">FINISHED:</div>
+        <ul class="list" id="historyList"></ul>
+        <button type="button" id="openDirBtn" class="link-btn">Open the download folder</button>
+      </div>
+
+      <div class="box chat" id="chatBox" hidden>
+        <div class="label">CHAT (END-TO-END ENCRYPTED, NOT STORED):</div>
+        <div class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="Chat"></div>
+        <div class="row">
+          <input type="text" id="chatInput" aria-label="Chat message" autocomplete="off" placeholder="Message" />
+          <button type="button" id="chatSendBtn">Send</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="log" role="log" aria-live="polite" aria-label="Activity"></div>
+
+    <details class="box">
+      <summary>PRO RELAY TOKEN (OPTIONAL — UNLOCKS TURN)</summary>
+      <div class="note" id="tokenState"></div>
+      <div class="row">
+        <input type="password" id="proToken" aria-label="Pro token" autocomplete="off" placeholder="Paste token for strict NAT / firewall relay" />
+        <button type="button" id="saveTokenBtn">Save</button>
+        <button type="button" id="clearTokenBtn">Remove</button>
+      </div>
+      <div class="note" id="keychainNote" hidden>No system keychain was found (on Linux: no Secret Service, such as GNOME Keyring or KWallet). The token and any payment in progress are kept in memory until the app closes; nothing is written to disk.</div>
+      <div class="label">GET A TOKEN:</div>
+      <div class="row">
+        <button type="button" class="tier" data-tier="pro-1d">Pro, 1 day</button>
+        <button type="button" class="tier" data-tier="pro-30d">Pro, 30 days</button>
+      </div>
+      <div class="note">The invoice opens in your browser. The app asks the server for the token every 5 minutes for up to 48 hours, even after a restart, and saves it when the payment arrives.</div>
+      <div class="note" id="claimState" hidden></div>
+      <div class="row" id="invoiceRow" hidden>
+        <input type="text" id="invoiceUrl" readonly aria-label="Invoice link" />
+        <button type="button" id="copyInvoiceBtn">Copy</button>
+      </div>
+    </details>
+
+    <details class="box">
+      <summary>SETTINGS</summary>
+      <div class="row">
+        <input type="text" id="downloadDir" readonly aria-label="Download folder" />
+        <button type="button" id="chooseDirBtn">Change…</button>
+      </div>
+      <label class="toggle-row">
+        <input type="checkbox" id="extractToggle" />
+        Unpack received folders (a folder arrives as one .tar)
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="notifyToggle" />
+        Notify me when a file or message arrives while the window is in the background
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="notifyNamesToggle" />
+        Show file names in notifications (notifications can be kept or synced by the system)
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="fileManagerToggle" />
+        "Send with darkp2p" in the file manager's menu
+      </label>
+      <div class="label">SERVER:</div>
+      <div class="row">
+        <input type="text" id="serverInput" aria-label="Server" autocomplete="off" />
+        <input type="text" id="socksPort" aria-label="Tor SOCKS port" inputmode="numeric" placeholder="Tor port (9050/9150)" class="short" />
+        <button type="button" id="saveServerBtn">Save</button>
+      </div>
+      <div class="note" id="versionNote"></div>
+    </details>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

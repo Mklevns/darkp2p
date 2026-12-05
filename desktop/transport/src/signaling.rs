@@ -52,26 +52,9 @@ pub async fn connect(
     endpoint: &ServerEndpoint,
     profile: &NetworkProfile,
 ) -> Result<WsStream, ConnectError> {
-    if !endpoint.allows(profile) {
-        return Err(ConnectError::Network(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "an onion server is reached through Tor only",
-        )));
-    }
-    let (host, port) = endpoint.host_port();
-    let tcp = match profile {
-        NetworkProfile::Clearnet => tokio::time::timeout(
-            CLEARNET_CONNECT_TIMEOUT,
-            TcpStream::connect((host.as_str(), port)),
-        )
+    let tcp = dial(endpoint, profile)
         .await
-        .map_err(|_| timed_out())?,
-        NetworkProfile::Tor { socks, isolation } => {
-            socks::connect(*socks, &host, port, isolation.as_deref()).await
-        }
-    }
-    .map_err(ConnectError::Network)?;
-    tcp.set_nodelay(true).map_err(ConnectError::Network)?;
+        .map_err(ConnectError::Network)?;
 
     let mut request = endpoint
         .web_socket_url()
@@ -116,8 +99,35 @@ fn timed_out() -> ConnectError {
     ConnectError::Network(io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))
 }
 
+/// A TCP stream to the server: directly, or through the Tor proxy by name.
+pub(crate) async fn dial(
+    endpoint: &ServerEndpoint,
+    profile: &NetworkProfile,
+) -> io::Result<TcpStream> {
+    if !endpoint.allows(profile) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "an onion server is reached through Tor only",
+        ));
+    }
+    let (host, port) = endpoint.host_port();
+    let tcp = match profile {
+        NetworkProfile::Clearnet => tokio::time::timeout(
+            CLEARNET_CONNECT_TIMEOUT,
+            TcpStream::connect((host.as_str(), port)),
+        )
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))??,
+        NetworkProfile::Tor { socks, isolation } => {
+            socks::connect(*socks, &host, port, isolation.as_deref()).await?
+        }
+    };
+    tcp.set_nodelay(true)?;
+    Ok(tcp)
+}
+
 /// One client configuration for the process: TLS 1.2 and 1.3, Mozilla's roots, no client auth.
-fn tls_config() -> &'static Arc<rustls::ClientConfig> {
+pub(crate) fn tls_config() -> &'static Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG.get_or_init(|| {
         let roots = rustls::RootCertStore {

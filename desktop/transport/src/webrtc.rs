@@ -34,6 +34,9 @@ pub const DATA_CHANNEL_LABEL: &str = "darkdrop";
 pub const MAX_PENDING_CANDIDATES: usize = 200;
 /// How long a closing connection may take to say goodbye.
 pub const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The part of [`CLOSE_TIMEOUT`] given to writing out queued frames, so the
+/// connection itself is still closed when they cannot be.
+const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What a room needs to run WebRTC: where to bind its UDP sockets.
 #[derive(Debug, Clone)]
@@ -110,7 +113,9 @@ impl PeerHandle {
     /// close to be sent: a process about to exit uses this, so the peer learns
     /// at once that the tunnel is gone instead of waiting for ICE to time out.
     pub async fn closed(self) {
-        // Dropping the command queue makes the task close the connection.
+        // Dropping the frame queue lets the writer finish what is queued;
+        // dropping the command queue makes the task flush and close.
+        drop(self.frames);
         drop(self.commands);
         let mut task = self.task;
         if tokio::time::timeout(CLOSE_TIMEOUT, &mut task)
@@ -248,28 +253,38 @@ impl Session {
             .map_err(drop)?;
 
         if self.initiator {
-            let channel = pc
-                .create_data_channel(
-                    DATA_CHANNEL_LABEL,
-                    Some(RTCDataChannelInit {
-                        ordered: true,
-                        ..Default::default()
-                    }),
-                )
-                .await
-                .map_err(drop)?;
-            if let Err(error) = channels_tx.try_send(channel) {
-                let _ = error.into_inner().close().await;
+            let started: Result<(), Failure> = async {
+                let channel = pc
+                    .create_data_channel(
+                        DATA_CHANNEL_LABEL,
+                        Some(RTCDataChannelInit {
+                            ordered: true,
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                    .map_err(drop)?;
+                if let Err(error) = channels_tx.try_send(channel) {
+                    let _ = error.into_inner().close().await;
+                }
+                let offer = pc.create_offer(None).await.map_err(drop)?;
+                pc.set_local_description(offer.clone())
+                    .await
+                    .map_err(drop)?;
+                self.post_sdp(SdpKind::Offer, offer.sdp).await;
+                Ok(())
             }
-            let offer = pc.create_offer(None).await.map_err(drop)?;
-            pc.set_local_description(offer.clone())
-                .await
-                .map_err(drop)?;
-            self.post_sdp(SdpKind::Offer, offer.sdp).await;
+            .await;
+            // A connection that failed to start is closed all the same.
+            if started.is_err() {
+                let _ = pc.close().await;
+                return started;
+            }
         }
 
         let mut frames = Some(frames);
         let mut tasks: Vec<AbortOnDrop> = Vec::new();
+        let mut writer: Option<(AbortOnDrop, Arc<dyn DataChannel>)> = None;
         let mut pending: Vec<RTCIceCandidateInit> = Vec::new();
         let mut remote_set = false;
         let result = loop {
@@ -296,7 +311,8 @@ impl Session {
                 Some(channel) = channels.recv() => {
                     if let Some(frames) = frames.take() {
                         tasks.push(AbortOnDrop(tokio::spawn(read_loop(self.pc, channel.clone(), self.poster.clone()))));
-                        tasks.push(AbortOnDrop(tokio::spawn(send_loop(channel, frames, self.poster.clone()))));
+                        let send = tokio::spawn(send_loop(channel.clone(), frames, self.poster.clone()));
+                        writer = Some((AbortOnDrop(send), channel));
                     } else {
                         let _ = channel.close().await;
                     }
@@ -318,6 +334,12 @@ impl Session {
                 }
             }
         };
+        if result.is_ok()
+            && let Some((send, channel)) = writer.as_mut()
+        {
+            let _ = tokio::time::timeout(FLUSH_TIMEOUT, flush(&mut send.0, channel.as_ref())).await;
+        }
+        drop(writer);
         drop(tasks);
         let _ = pc.close().await;
         result
@@ -377,6 +399,18 @@ async fn read_loop(pc: u64, channel: Arc<dyn DataChannel>, poster: Poster) {
         }
     }
     poster.post(RoomInput::DataChannelClosed { pc }).await;
+}
+
+/// On a clean close: the frames still queued (the last one may be an abort the
+/// peer must see) are written, and the DataChannel is given time to put them
+/// on the wire before the connection closes. The caller bounds the wait
+/// ([`FLUSH_TIMEOUT`]). A channel that cannot report what is outstanding is
+/// closed: nothing more can leave it, so there is nothing to wait for.
+async fn flush(send: &mut JoinHandle<()>, channel: &dyn DataChannel) {
+    let _ = send.await;
+    while channel.outstanding_bytes().await.unwrap_or(0) > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 async fn send_loop(channel: Arc<dyn DataChannel>, mut frames: OutReceiver, poster: Poster) {

@@ -1,6 +1,6 @@
 [package]
 name = "os-integration"
-description = "Tray, notifications, sleep inhibition, deep links, single instance, file-manager entries and the keychain."
+description = "Deep links and arguments, the keychain, the claim schedule, notification text, sleep inhibition and file-manager entries."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,21 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+protocol = { path = "../protocol" }
+storage = { path = "../storage" }
+keepawake = "0.6.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service over libdbus (already linked by the webview), never the
+# kernel keyring, which does not survive a reboot, and never a file. A plain
+# session: any process of this user can read the item through the API anyway,
+# and the encrypted one would add a second set of crypto crates.
+dbus-secret-service = "4.2.0"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+winreg = "0.56.0"
+mslnk = "0.1.8"
 
 [lints]
 workspace = true

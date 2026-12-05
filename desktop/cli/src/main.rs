@@ -1,13 +1,14 @@
 //! `darkp2p`: the command-line client.
 //!
-//! `darkp2p link` prints a new room link; `darkp2p send` sends files to the
-//! peer in a room and `darkp2p receive` saves what the peer sends. Both run
-//! headless: status goes to standard error, and a few stable lines to
-//! standard output (`safety-number`, `transport`, `sent`, `saved`).
+//! `darkp2p link` prints a new room link; `darkp2p send` sends files and
+//! folders to the peer in a room and `darkp2p receive` saves what the peer
+//! sends. Both run headless: status goes to standard error, and a few stable
+//! lines to standard output (`safety-number`, `transport`, `sha256`, `sent`,
+//! `saved`, `extracted`). `darkp2p open` hands a link or files to the desktop
+//! app instead (started, or the one already running).
 
 mod files;
 
-use std::fs::File;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -17,15 +18,22 @@ use std::time::Duration;
 use protocol::link::RoomLink;
 use protocol::room::{Hidden, LocalPolicy, Notice, RoomInput, RoomState, Transport};
 use protocol::sas::SafetyNumber;
-use transport::{NetworkProfile, Room, RoomOptions, RoomUpdate, RtcSupport};
+use transport::{NetworkProfile, Offered, Room, RoomOptions, RoomUpdate, RtcSupport};
 
 use files::CliIo;
+use storage::source::Source;
 
 const USAGE: &str = "\
 usage: darkp2p link [--origin <url>]
        darkp2p send <link> <path>... [options]
-       darkp2p receive <link> [--dir <directory>] [--count <n>] [options]
+       darkp2p receive <link> [--dir <directory>] [--count <n>] [--extract] [options]
+       darkp2p open <link> | <path>...
        darkp2p --version
+
+Each path is a file or a folder; a folder goes as one <folder>.tar, which
+'receive --extract' unpacks (files and folders only, never over anything).
+A file the destination cannot hold is declined. The SHA-256 of each file
+sent or saved is printed for comparing with the peer's.
 
 options:
   --relay             always use the server's WebSocket relay
@@ -38,6 +46,9 @@ options:
   --control           read 'hide-ip on|off' and 'tor on|off' lines on standard
                       input; the room is rejoined under the new setting
 
+'open' gives the link (the app asks before joining) or the files to the
+desktop app, darkp2p-app, installed next to this program.
+
 The link is the whole URL with its #fragment: it holds the room key.";
 
 const DEFAULT_ORIGIN: &str = "https://darkp2p.com";
@@ -49,6 +60,7 @@ struct Options {
     paths: Vec<PathBuf>,
     dir: Option<PathBuf>,
     count: Option<u32>,
+    extract: bool,
     origin: Option<String>,
     relay: bool,
     hide_ip: bool,
@@ -110,6 +122,7 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
                         .map_err(|_| "--timeout: seconds")?,
                 )
             }
+            "--extract" if command == Command::Receive => o.extract = true,
             "--dir" if command == Command::Receive => o.dir = Some(value("--dir")?.into()),
             "--count" if command == Command::Receive => {
                 let n: u32 = value("--count")?.parse().map_err(|_| "--count: a number")?;
@@ -128,7 +141,7 @@ fn parse(args: &[String]) -> Result<(Command, Options), String> {
     match command {
         Command::Link => {}
         Command::Send if o.link.is_none() || o.paths.is_empty() => {
-            return Err("send needs a link and at least one file".into());
+            return Err("send needs a link and at least one file or folder".into());
         }
         Command::Receive if o.link.is_none() => return Err("receive needs a link".into()),
         _ => {}
@@ -152,6 +165,7 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        ["open", rest @ ..] => return open(rest),
         _ => {}
     }
     let (command, options) = match parse(&args) {
@@ -178,6 +192,62 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("darkp2p: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The arguments for the desktop app: a room link as is, or `--send` and
+/// the paths made absolute (the running app has its own working directory).
+fn open_args(rest: &[&str]) -> Result<Vec<String>, String> {
+    match rest {
+        [] => Err("open needs a link or at least one file or folder".into()),
+        [link] if link.starts_with("darkp2p://") || RoomLink::parse(link).is_some() => {
+            Ok(vec![(*link).to_owned()])
+        }
+        paths => {
+            let mut args = vec!["--send".to_owned()];
+            for p in paths {
+                if p.starts_with("--") {
+                    return Err(format!("unknown option {p}"));
+                }
+                let abs = std::path::absolute(p).map_err(|e| format!("{p}: {e}"))?;
+                if !abs.exists() {
+                    return Err(format!("{p}: no such file or folder"));
+                }
+                args.push(abs.to_string_lossy().into_owned());
+            }
+            Ok(args)
+        }
+    }
+}
+
+fn open(rest: &[&str]) -> ExitCode {
+    let args = match open_args(rest) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("darkp2p: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            Some(
+                exe.parent()?
+                    .join(format!("darkp2p-app{}", std::env::consts::EXE_SUFFIX)),
+            )
+        })
+        .filter(|p| p.is_file());
+    let Some(app) = app else {
+        eprintln!("darkp2p: the desktop app (darkp2p-app) is not installed next to this program");
+        return ExitCode::FAILURE;
+    };
+    // A second app hands its arguments to the running one and exits.
+    match std::process::Command::new(app).args(args).spawn() {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("darkp2p: the desktop app did not start: {e}");
             ExitCode::FAILURE
         }
     }
@@ -284,6 +354,23 @@ struct Outbox {
     files: Vec<PathBuf>,
     next: usize,
     in_flight: bool,
+    /// The I/O state holds item `next`, opened, for an offer the room has not
+    /// taken yet (it stopped being ready while the item was listed).
+    prepared: bool,
+    /// Item `next` was offered and the room's answer has not come yet.
+    offering: bool,
+}
+
+impl Outbox {
+    /// The file on its way did not arrive: it goes again next, opened afresh.
+    fn requeue(&mut self) {
+        if self.in_flight {
+            self.in_flight = false;
+            self.next -= 1;
+        }
+        self.prepared = false;
+        self.offering = false;
+    }
 }
 
 /// What survives a rejoin.
@@ -292,6 +379,8 @@ struct Progress {
     outbox: Outbox,
     saved: u32,
     wanted: u32,
+    /// Unpack each received `.tar`.
+    extract: bool,
 }
 
 /// How one room ended.
@@ -306,25 +395,27 @@ async fn run(command: Command, options: Options) -> Result<(), String> {
     let link =
         RoomLink::parse(link_text).ok_or("not a room link (the whole URL with its #fragment)")?;
     let dir = options.dir.clone().unwrap_or_else(|| PathBuf::from("."));
-    if command == Command::Receive && !dir.is_dir() {
-        return Err(format!("{} is not a directory", dir.display()));
-    }
+    let dir = storage::names::destination(&dir)
+        .map_err(|e| format!("{} is not a usable directory: {e}", dir.display()))?;
     for path in &options.paths {
-        if !path.is_file() {
-            return Err(format!("{} is not a file", path.display()));
+        if !path.is_file() && !path.is_dir() {
+            return Err(format!("{} is not a file or folder", path.display()));
         }
     }
     let token = read_token(&options)?;
-    let io = Arc::new(Mutex::new(CliIo::new(dir)));
+    let io = Arc::new(Mutex::new(CliIo::new(dir.clone())));
     let mut control = options.control.then(spawn_control);
     let mut progress = Progress {
         outbox: Outbox {
             files: options.paths.clone(),
             next: 0,
             in_flight: false,
+            prepared: false,
+            offering: false,
         },
         saved: 0,
         wanted: options.count.unwrap_or(1),
+        extract: options.extract,
     };
     let mut tor = options.tor;
     let mut hide_ip = options.hide_ip;
@@ -360,6 +451,7 @@ async fn run(command: Command, options: Options) -> Result<(), String> {
             &room,
             updates,
             &io,
+            &dir,
             &mut progress,
             &mut control,
             &mut deadline,
@@ -371,10 +463,7 @@ async fn run(command: Command, options: Options) -> Result<(), String> {
             End::Done(result) => return result,
             End::Rejoin => {
                 // A file that was on its way is offered again on the new connection.
-                if progress.outbox.in_flight {
-                    progress.outbox.in_flight = false;
-                    progress.outbox.next -= 1;
-                }
+                progress.outbox.requeue();
                 eprintln!(
                     "darkp2p: rejoining {}",
                     if tor { "through Tor" } else { "without Tor" }
@@ -391,6 +480,7 @@ async fn drive(
     room: &Room,
     mut updates: tokio::sync::mpsc::Receiver<RoomUpdate>,
     io: &Arc<Mutex<CliIo>>,
+    dest: &std::path::Path,
     progress: &mut Progress,
     control: &mut Option<tokio::sync::mpsc::Receiver<Control>>,
     deadline: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
@@ -436,6 +526,9 @@ async fn drive(
                 match event.notice {
                     Notice::Delivered => {
                         outbox.in_flight = false;
+                        if let Some(hash) = io.lock().ok().and_then(|io| io.outgoing_sha256()) {
+                            println!("sha256 {hash}");
+                        }
                         println!("sent {}/{}", outbox.next, outbox.files.len());
                         if outbox.next == outbox.files.len() {
                             return done(Ok(()));
@@ -443,24 +536,40 @@ async fn drive(
                     }
                     Notice::Saved => {
                         progress.saved += 1;
+                        let saved = io.lock().ok().and_then(|io| {
+                            io.saved.last().map(|s| (s.path.clone(), s.sha256.clone()))
+                        });
+                        if let Some((_, hash)) = &saved {
+                            println!("sha256 {hash}");
+                        }
                         println!("saved {}/{}", progress.saved, progress.wanted);
+                        if progress.extract
+                            && let Some((path, _)) = saved
+                            && path
+                                .extension()
+                                .is_some_and(|e| e.eq_ignore_ascii_case("tar"))
+                        {
+                            unpack(path).await;
+                        }
                         if command == Command::Receive && progress.saved >= progress.wanted {
                             return done(Ok(()));
                         }
                     }
+                    // The connection under the transfer was replaced (Hide my IP
+                    // changed, the peer reconnected): offer the file again.
+                    Notice::SendInterrupted => outbox.requeue(),
                     n @ (Notice::NotSentDeclined
                     | Notice::NotSentPeerBusy
                     | Notice::NotSentTooLargeForPeer
                     | Notice::SendAborted
-                    | Notice::SendInterrupted
                     | Notice::SendCancelled
                     | Notice::ReceiverAborted
                     | Notice::SentUnconfirmed
                     | Notice::DoesNotFitRelay
                     | Notice::FileTooLarge) => return done(Err(format!("not sent: {n:?}"))),
-                    n @ (Notice::ReceiveAborted
-                    | Notice::ReceiveInterrupted
-                    | Notice::SenderAborted)
+                    // Likewise: the sender may offer it again, so keep waiting.
+                    Notice::ReceiveInterrupted => {}
+                    n @ (Notice::ReceiveAborted | Notice::SenderAborted)
                         if command == Command::Receive =>
                     {
                         return done(Err(format!("not received: {n:?}")));
@@ -469,6 +578,16 @@ async fn drive(
                 }
             }
             RoomUpdate::Chat(_) => {}
+            RoomUpdate::Offered(offered) => {
+                outbox.offering = false;
+                // Not ready: it stays prepared and is offered at the next
+                // ready snapshot. Refused: a notice ends the run.
+                if offered == Offered::Taken {
+                    outbox.prepared = false;
+                    outbox.next += 1;
+                    outbox.in_flight = true;
+                }
+            }
             RoomUpdate::Snapshot(snap) => {
                 match &snap.state {
                     RoomState::Ready(ready) => {
@@ -505,11 +624,29 @@ async fn drive(
                     Some(inc) if inc.phase == "offered" && command == Command::Receive => {
                         if !accepting {
                             accepting = true;
+                            // The name it will be saved under decides whether it is unpacked.
+                            let tar = storage::names::safe_file_name(&inc.name)
+                                .to_ascii_lowercase()
+                                .ends_with(".tar");
+                            let copies = if progress.extract && tar { 2 } else { 1 };
+                            match storage::space::fits(dest, inc.size, copies) {
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    eprintln!("darkp2p: declined a file: not enough free space");
+                                    room.post(RoomInput::DeclineIncoming(
+                                        protocol::ctrl::DeclineReason::Size,
+                                    ))
+                                    .await;
+                                    continue;
+                                }
+                                Err(e) => eprintln!("darkp2p: free space unknown: {e}"),
+                            }
                             let prepared = io
                                 .lock()
                                 .map_err(|_| "I/O state lost".to_owned())
                                 .and_then(|mut io| {
-                                    io.prepare_incoming(&inc.name).map_err(|e| e.to_string())
+                                    io.prepare_incoming(inc.transfer, &inc.name)
+                                        .map_err(|e| e.to_string())
                                 });
                             match prepared {
                                 Ok(()) => room.post(RoomInput::AcceptIncoming).await,
@@ -529,33 +666,64 @@ async fn drive(
                 if command == Command::Send
                     && snap.can_send
                     && !outbox.in_flight
+                    && !outbox.offering
                     && outbox.next < outbox.files.len()
                 {
-                    let path = &outbox.files[outbox.next];
-                    let opened = File::open(path).and_then(|f| f.metadata().map(|m| (f, m.len())));
-                    let (file, size) = match opened {
-                        Ok(v) => v,
-                        Err(e) => return done(Err(format!("{}: {e}", path.display()))),
-                    };
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "file".to_owned());
-                    match io.lock() {
-                        Ok(mut io) => io.set_outgoing(file),
-                        Err(_) => return done(Err("I/O state lost".to_owned())),
+                    if !outbox.prepared {
+                        let path = outbox.files[outbox.next].clone();
+                        // Listing a large folder takes a while: off the async threads.
+                        let opened = tokio::task::spawn_blocking(move || Source::open(&path))
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r.map_err(|e| e.to_string()));
+                        let source = match opened {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return done(Err(format!(
+                                    "item {} cannot be sent: {e}",
+                                    outbox.next + 1
+                                )));
+                            }
+                        };
+                        if source.skipped() > 0 {
+                            eprintln!(
+                                "darkp2p: {} links or special files left out of a folder",
+                                source.skipped()
+                            );
+                        }
+                        match io.lock() {
+                            Ok(mut io) => io.set_outgoing(source),
+                            Err(_) => return done(Err("I/O state lost".to_owned())),
+                        }
+                        outbox.prepared = true;
                     }
-                    outbox.next += 1;
-                    outbox.in_flight = true;
-                    room.post(RoomInput::SendFile {
-                        name: Hidden(name),
-                        size,
-                        mime: "application/octet-stream".to_owned(),
-                    })
-                    .await;
+                    let offer = io.lock().ok().and_then(|io| io.outgoing_offer());
+                    let Some((name, size, mime)) = offer else {
+                        return done(Err("I/O state lost".to_owned()));
+                    };
+                    // The answer comes as an update (`Offered`).
+                    room.offer(Hidden(name), size, mime).await;
+                    outbox.offering = true;
                 }
             }
         }
+    }
+}
+
+/// Unpacks a received folder beside its archive, then deletes the archive.
+/// A refused or failed unpack keeps the archive.
+async fn unpack(archive: PathBuf) {
+    let result = tokio::task::spawn_blocking(move || {
+        let dir = archive.parent().map(PathBuf::from).unwrap_or_default();
+        let out = storage::tar::extract(&archive, &dir)?;
+        std::fs::remove_file(&archive)?;
+        Ok::<_, std::io::Error>(out)
+    })
+    .await;
+    match result {
+        Ok(Ok(out)) => println!("extracted {} files", out.files),
+        Ok(Err(e)) => eprintln!("darkp2p: kept the archive, not unpacked: {e}"),
+        Err(e) => eprintln!("darkp2p: kept the archive, not unpacked: {e}"),
     }
 }
 
@@ -565,6 +733,25 @@ mod tests {
 
     fn args(s: &[&str]) -> Vec<String> {
         s.iter().map(|a| (*a).to_owned()).collect()
+    }
+
+    #[test]
+    fn open_hands_over_links_or_absolute_paths() {
+        let link = "https://darkp2p.com/#0123456789abcdef0123456789abcdef:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+        assert_eq!(open_args(&[link]).unwrap(), [link]);
+        assert_eq!(open_args(&["darkp2p://x#y"]).unwrap(), ["darkp2p://x#y"]);
+        let here = env!("CARGO_MANIFEST_DIR");
+        let got = open_args(&[here, "Cargo.toml"]).unwrap();
+        assert_eq!(got[0], "--send");
+        assert_eq!(got.len(), 3);
+        assert!(
+            got[1..]
+                .iter()
+                .all(|p| std::path::Path::new(p).is_absolute())
+        );
+        assert!(open_args(&[]).is_err());
+        assert!(open_args(&["--tor"]).is_err());
+        assert!(open_args(&["/no/such/file/here"]).is_err());
     }
 
     #[test]
@@ -587,20 +774,42 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(o.count, Some(2));
-        assert!(o.tor);
+        assert!(o.tor && !o.extract);
         assert_eq!(o.socks, Some("127.0.0.1:9150".parse().unwrap()));
+        let (_, o) = parse(&args(&["receive", "L", "--extract"])).unwrap();
+        assert!(o.extract);
         for bad in [
             &["send", "L"][..],
             &["receive"][..],
             &["receive", "L", "x"][..],
             &["receive", "L", "--count", "0"][..],
             &["send", "L", "f", "--dir", "d"][..],
+            &["send", "L", "f", "--extract"][..],
             &["send", "L", "f", "--socks", "nohost"][..],
             &["link", "x"][..],
             &["fly"][..],
         ] {
             assert!(parse(&args(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_interrupted_file_is_offered_again() {
+        let mut outbox = Outbox {
+            files: vec![PathBuf::from("a"), PathBuf::from("b")],
+            next: 1,
+            in_flight: true,
+            prepared: false,
+            offering: false,
+        };
+        outbox.requeue();
+        assert_eq!((outbox.next, outbox.in_flight), (0, false));
+        // An item prepared for an offer the room did not take is opened afresh.
+        outbox.prepared = true;
+        outbox.requeue();
+        assert!(!outbox.prepared);
+        outbox.requeue(); // nothing on its way: no change
+        assert_eq!(outbox.next, 0);
     }
 
     #[test]

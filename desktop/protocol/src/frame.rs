@@ -404,6 +404,13 @@ where
 mod tests {
     use super::*;
 
+    /// A dropped key leaves no AES key schedule behind.
+    #[test]
+    fn the_aes_key_schedule_is_wiped_on_drop() {
+        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        wiped_on_drop::<aes::Aes256>();
+    }
+
     #[test]
     fn decoded_frame_debug_shows_only_the_payload_length() {
         let frame = DecodedFrame {
