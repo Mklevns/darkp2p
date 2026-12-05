@@ -42,3 +42,19 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # desktop/deny.toml allows one version of each crypto crate. webrtc-rs
+    # (rtc-crypto 0.21) is still on the RustCrypto 0.10 line (sha1 0.10,
+    # hmac 0.12, aes 0.8, ctr 0.9), so these moves would put a second copy
+    # in the build; tokio-tungstenite 0.30 brings sha1 0.11. Lift each entry
+    # when webrtc-rs moves, and move the RustCrypto crates together.
+    ignore:
+      - dependency-name: aes
+        versions: [">= 0.9"]
+      - dependency-name: aes-gcm
+        versions: [">= 0.11"]
+      - dependency-name: hkdf
+        versions: [">= 0.13"]
+      - dependency-name: sha2
+        versions: [">= 0.11"]
+      - dependency-name: tokio-tungstenite
+        versions: [">= 0.30"]
