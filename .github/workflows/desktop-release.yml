@@ -226,8 +226,15 @@ jobs:
           foreach ($k in 'HKLM:\Software\Classes\darkp2p\shell\open\command',
                          'HKLM:\Software\Classes\*\shell\darkp2p.send\command',
                          'HKLM:\Software\Classes\Directory\shell\darkp2p.send\command') {
+            # Tauri's own handler uses the 8.3 path ([!Path]), so compare
+            # the file the command names with the installed app, not names.
             $v = (Get-Item -LiteralPath $k).GetValue('')
-            if ($v -notlike '*darkp2p-app.exe*') { throw "$k is '$v'" }
+            if ($v -notmatch '^"([^"]+)"') { throw "$k is '$v'" }
+            $exe = $Matches[1]
+            if (-not (Test-Path -LiteralPath $exe) -or
+                (Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $dir 'darkp2p-app.exe')).Hash) {
+              throw "$k runs '$exe', which is not the installed darkp2p-app.exe"
+            }
             Write-Output "$k -> $v"
           }
           $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
@@ -260,8 +267,15 @@ jobs:
           foreach ($k in 'HKCU:\Software\Classes\darkp2p\shell\open\command',
                          'HKCU:\Software\Classes\*\shell\darkp2p.send\command',
                          'HKCU:\Software\Classes\Directory\shell\darkp2p.send\command') {
+            # Tauri's own handler uses the 8.3 path ([!Path]), so compare
+            # the file the command names with the installed app, not names.
             $v = (Get-Item -LiteralPath $k).GetValue('')
-            if ($v -notlike '*darkp2p-app.exe*') { throw "$k is '$v'" }
+            if ($v -notmatch '^"([^"]+)"') { throw "$k is '$v'" }
+            $exe = $Matches[1]
+            if (-not (Test-Path -LiteralPath $exe) -or
+                (Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $dir 'darkp2p-app.exe')).Hash) {
+              throw "$k runs '$exe', which is not the installed darkp2p-app.exe"
+            }
             Write-Output "$k -> $v"
           }
           $p = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
