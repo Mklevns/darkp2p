@@ -152,8 +152,8 @@ test('coturn: config file only, no secret or interpolation in compose', { skip }
   assert.equal(coturn.logging?.driver, 'none');
   assert.match(
     coturn.image,
-    /^coturn\/coturn:4\.6\.\d+-r\d+-alpine@sha256:[a-f0-9]{64}$/,
-    'coturn image not pinned to an exact 4.6.x tag and digest'
+    /^coturn\/coturn:4\.7\.\d+-r\d+-alpine@sha256:[a-f0-9]{64}$/,
+    'coturn image not pinned to an exact 4.7.x tag and digest'
   );
   const raw = readFileSync(join(ROOT, 'docker-compose.yml'), 'utf8');
   assert.doesNotMatch(raw, /TURN_SECRET|static-auth-secret/);
