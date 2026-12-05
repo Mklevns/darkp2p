@@ -213,6 +213,28 @@ test('5.I a connection without a valid PROXY line is dropped; UNKNOWN is the sha
 
 // --- 5.F health and metrics ---------------------------------------------------
 
+test('5.I an onion request that never finishes its headers gets 408 and is closed, as on clearnet', { timeout: 60_000 }, async () => {
+  await withOnion({}, async (srv, onionPort) => {
+    const unfinished = (port, prefix) => new Promise((resolve) => {
+      const t0 = Date.now();
+      const sock = connect(port, '127.0.0.1');
+      let got = '';
+      sock.setEncoding('utf8');
+      sock.on('data', (d) => { got += d; });
+      sock.on('error', () => {});
+      sock.on('close', () => resolve({ secs: (Date.now() - t0) / 1000, status: got.split('\r\n')[0] }));
+      sock.write(`${prefix}GET / HTTP/1.1\r\nHost: ${ONION}\r\n`); // no blank line: headers never end
+      setTimeout(() => sock.destroy(), 40_000).unref();
+    });
+    // headersTimeout is 15 s, checked every 5 s.
+    const [onion, clear] = await Promise.all([unfinished(onionPort, proxyLine('9:9')), unfinished(srv.port, '')]);
+    for (const [name, r] of [['onion', onion], ['clearnet', clear]]) {
+      assert.equal(r.status, 'HTTP/1.1 408 Request Timeout', `${name}: ${JSON.stringify(r)}`);
+      assert.ok(r.secs >= 14 && r.secs < 25, `${name} closed after ${r.secs} s`);
+    }
+  });
+});
+
 test('5.F /health shows coarse levels; exact counters are on 127.0.0.1 /metrics only', async () => {
   const metricsPort = await freePort();
   await withServer({ MAX_TOTAL_CONNS: '4', MAX_CONNS_PER_IP: '10', METRICS_PORT: String(metricsPort) }, async (srv) => {

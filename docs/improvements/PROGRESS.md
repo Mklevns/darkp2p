@@ -394,4 +394,8 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - The test now reports, if it times out, the notices the sender got, its buffered bytes, its socket state and what the receiver received, so a repeat says where it stuck.
   - **Not resolved:** cause unknown.
 - **Found while trying to reproduce it:** `test/scripts.test.mjs` failed when two suites ran at once, because the script's `flock` file in `/tmp` was shared ("another backup or restore is running"). Each test sandbox now sets its own `TMPDIR`. Three concurrent full runs: 271/271 each.
+- **Copilot: onion HTTP timeouts (confirmed, fixed).** With `ONION_PROXY_PROTOCOL=1` the onion HTTP server never calls `listen()`; sockets are handed to it from `onionTcp`. Node starts the checks behind `headersTimeout` and `requestTimeout` only on `'listening'`, so unfinished onion requests never timed out: still open at 50 s, against 408 at 30 s on clearnet.
+  - `onionTcp` now passes its `'listening'` on to the onion HTTP server.
+  - Both servers check every 5 s (`connectionsCheckingInterval`), so the 15 s header limit applies within 20 s instead of up to 45 s.
+  - New test in `hardening.test.mjs`: unfinished headers get `408` after 15–25 s on both listeners. It fails on the old code.
 

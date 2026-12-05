@@ -1505,7 +1505,10 @@ function onRequest(req, res) {
 }
 
 function createListener() {
-  const srv = http.createServer(onRequest);
+  // Header and request timeouts are enforced by a check every
+  // connectionsCheckingInterval (Node's default 30 s would let a 15 s header
+  // limit run to 45 s).
+  const srv = http.createServer({ connectionsCheckingInterval: 5_000 }, onRequest);
   srv.headersTimeout = 15_000;
   srv.requestTimeout = 30_000;
   srv.keepAliveTimeout = 5_000;
@@ -1571,6 +1574,10 @@ const onionTcp = onionServer && ONION_PROXY_PROTOCOL
     });
   })
   : null;
+// The onion HTTP server never listens itself: onionTcp listens for it. Node
+// starts the checks behind headersTimeout and requestTimeout on 'listening',
+// so pass that on, or slow and unfinished onion requests would never time out.
+if (onionTcp) onionTcp.on('listening', () => onionServer.emit('listening'));
 
 // ---------------------------------------------------------------------------
 // WebSocket signaling and relay
