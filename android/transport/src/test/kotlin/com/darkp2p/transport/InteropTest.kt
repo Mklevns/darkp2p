@@ -1,5 +1,7 @@
 package com.darkp2p.transport
 
+import com.darkp2p.protocol.Capabilities
+import com.darkp2p.protocol.Ctrl
 import com.darkp2p.protocol.IpExposure
 import com.darkp2p.protocol.LocalPolicy
 import com.darkp2p.protocol.Notice
@@ -7,6 +9,7 @@ import com.darkp2p.protocol.RelayBudget
 import com.darkp2p.protocol.RoomInput
 import com.darkp2p.protocol.RoomLink
 import com.darkp2p.protocol.RoomState
+import com.darkp2p.protocol.Sas
 import com.darkp2p.protocol.Transport
 import com.darkp2p.protocol.WireConstants
 import kotlinx.coroutines.delay
@@ -85,9 +88,17 @@ class InteropTest {
                 app.session.post(RoomInput.Reconnect)
                 app.awaitNotice(Notice.KEY_VERIFIED, count = 2)
                 val after = app.awaitReady().relayRemaining!!
-                // Since that `ready`, only the new key handshake crossed the relay:
-                // the page's hello (125 bytes), the app's with its caps field (141), two hello-acks (75 each).
-                assertEquals(before - (125 + 141 + 75 + 75), after)
+                // Since that `ready`, only the new key handshake crossed the relay.
+                // Derive the frame sizes so adding hello/ack fields cannot stale fixed byte counts.
+                val hello = Ctrl.hello(
+                    ByteArray(WireConstants.SESSION_NONCE_LEN),
+                    listOf(Capabilities.CHAT, Capabilities.SAS),
+                    Sas.commit(ByteArray(Sas.NONCE_LEN)),
+                )
+                val helloAck = Ctrl.helloAck(ByteArray(Sas.NONCE_LEN))
+                val handshakeBytes = 2 * (WireConstants.FRAME_OVERHEAD + hello.toByteArray(Charsets.UTF_8).size) +
+                    2 * (WireConstants.FRAME_OVERHEAD + helloAck.toByteArray(Charsets.UTF_8).size)
+                assertEquals(before - handshakeBytes, after)
                 assertEquals(emptyList(), page.errors().filterNot { it.startsWith("Remote peer disconnected") })
             }
         }
