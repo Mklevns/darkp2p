@@ -56,18 +56,22 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonValue.Obj>>()
     private val ready = CompletableFuture<Unit>()
     private val counter = AtomicInteger()
+
+    /** Set once Node has exited, before the waiting calls are failed: a later call fails at once. */
+    @Volatile private var exited: Throwable? = null
+    private val stderrReader = Thread {
+        process.errorStream.bufferedReader().forEachLine { line ->
+            System.err.println(line)
+            synchronized(stderrTail) {
+                if (stderrTail.size == STDERR_LINES) stderrTail.removeFirst()
+                stderrTail.addLast(line)
+            }
+        }
+    }.apply { isDaemon = true }
     val port: Int
 
     init {
-        Thread {
-            process.errorStream.bufferedReader().forEachLine { line ->
-                System.err.println(line)
-                synchronized(stderrTail) {
-                    if (stderrTail.size == STDERR_LINES) stderrTail.removeFirst()
-                    stderrTail.addLast(line)
-                }
-            }
-        }.apply { isDaemon = true }.start()
+        stderrReader.start()
         Thread {
             process.inputStream.bufferedReader().forEachLine { line ->
                 val msg = runCatching { Json.parse(line) as JsonValue.Obj }.getOrNull() ?: return@forEachLine
@@ -75,13 +79,17 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
                 msg["req"]?.safeIntegerOrNull?.let { pending.remove(it)?.complete(msg) }
             }
             // stdout closed: Node exited. Whoever waits learns it now, with the reason.
-            val exited = IllegalStateException(failure("the web side exited"))
-            ready.completeExceptionally(exited)
-            pending.values.forEach { it.completeExceptionally(exited) }
+            val error = IllegalStateException(failure("the web side exited"))
+            exited = error
+            ready.completeExceptionally(error)
+            pending.values.forEach { it.completeExceptionally(error) }
         }.apply { isDaemon = true }.start()
+        // One deadline for the whole start-up: Node's ready line, then the server.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(START_TIMEOUT_S)
         port = try {
             await(ready, START_TIMEOUT_S, "the web side to start")
-            call("start", "env" to JsonValue.Obj(env.mapValues { Json.str(it.value) })).int("port")
+            val left = maxOf(1L, TimeUnit.NANOSECONDS.toSeconds(deadline - System.nanoTime()))
+            call("start", "env" to JsonValue.Obj(env.mapValues { Json.str(it.value) }), timeoutS = left).int("port")
         } catch (e: Throwable) {
             process.destroyForcibly() // no one holds this WebSide to close it
             throw e
@@ -90,6 +98,8 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
 
     private fun failure(what: String): String {
         val code = runCatching { process.waitFor(1, TimeUnit.SECONDS); process.exitValue() }.getOrNull()
+        // Node has exited: let the reader take in the rest of its stderr first.
+        if (code != null && Thread.currentThread() != stderrReader) stderrReader.join(STDERR_DRAIN_MS)
         val tail = synchronized(stderrTail) { stderrTail.joinToString("\n") }
         return "$what${code?.let { " (exit code $it)" } ?: ""}" + if (tail.isEmpty()) "" else "; Node's stderr ends:\n$tail"
     }
@@ -106,11 +116,21 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
         val req = counter.incrementAndGet().toLong()
         val future = CompletableFuture<JsonValue.Obj>()
         pending[req] = future
+        // Registered before [exited] is read: the exit either finds this future or is seen here.
+        exited?.let {
+            pending.remove(req)
+            throw it
+        }
         val msg = Json.obj("req" to Json.num(req), "cmd" to Json.str(cmd), *fields)
-        synchronized(writer) {
-            writer.write(Json.stringify(msg))
-            writer.newLine()
-            writer.flush()
+        try {
+            synchronized(writer) {
+                writer.write(Json.stringify(msg))
+                writer.newLine()
+                writer.flush()
+            }
+        } catch (e: java.io.IOException) {
+            pending.remove(req)
+            throw exited ?: e
         }
         val reply = await(future, timeoutS, "the reply to $cmd")
         check(reply["ok"] == JsonValue.Bool(true)) { "$cmd failed: ${reply["error"]?.stringOrNull}" }
@@ -136,6 +156,7 @@ public class WebSide(env: Map<String, String> = emptyMap()) : AutoCloseable {
         /** Node's start-up on a busy CI runner, where 20 s was sometimes not enough. */
         const val START_TIMEOUT_S = 60L
         const val STDERR_LINES = 40
+        const val STDERR_DRAIN_MS = 2_000L
     }
 }
 
