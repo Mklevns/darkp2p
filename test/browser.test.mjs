@@ -25,7 +25,14 @@ async function withPageLogs(pages, body) {
   } catch (err) {
     const dumps = [];
     for (const [name, page] of Object.entries(pages)) {
-      const state = await page.state().catch((e) => ({ label: `(unreadable: ${e.message})`, logs: [] }));
+      // Bounded: a page that stopped responding must not hide the original failure.
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('no answer in 5 s')), 5_000);
+      });
+      const state = await Promise.race([page.state(), timeout])
+        .catch((e) => ({ label: `(unreadable: ${e.message})`, logs: [] }))
+        .finally(() => clearTimeout(timer));
       dumps.push(`page ${name}: label ${state.label}\n    ${state.logs.join('\n    ')}`);
     }
     err.message = `${err.message}\n--- every page at the failure ---\n${dumps.join('\n')}`;
