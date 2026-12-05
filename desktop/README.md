@@ -117,3 +117,35 @@ format, clippy and tests run on Ubuntu and Windows.
   and `android-v3.json`; `protocol/tests/` checks all of them.
   `protocol/tests/drift.rs` pins both files by SHA-256, so a change to either
   fails until the pin is updated after the other tests pass against it.
+
+## Installers and releases (Phase D5)
+
+`.github/workflows/desktop-release.yml` builds the installers from a tag
+`desktop-vX.Y.Z`, where `X.Y.Z` is the version in `Cargo.toml`
+(`[workspace.package]`): NSIS and MSI on Windows, and the AppImage, `.deb` and
+`.rpm` on Ubuntu 22.04. Every package carries the app and the `darkp2p` CLI.
+Each installer is installed, run and removed on a clean machine or container,
+the `.deb` is built twice and compared, and a draft release gets the
+installers, their updater signatures, `latest.json`, an AUR `PKGBUILD` and
+`SHA256SUMS.txt`. The same jobs run, without a release and with throwaway
+keys, on a pull request that touches the packaging.
+
+A local build of one OS's installers (with `cargo install tauri-cli
+--version 2.13.0 --locked` and, on Linux, the system libraries above):
+
+```bash
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) packaging/build.sh linux 0.0.0 ../dist
+```
+
+Releasing, after the keys exist (`packaging/keys/README.md`):
+
+1. Set the version in `Cargo.toml`, merge, then tag the merge commit
+   `desktop-vX.Y.Z` on `main` and push the tag.
+2. Approve the `desktop-release` environment when the release job asks.
+3. Download the draft (`gh release download desktop-vX.Y.Z -D desktop-X.Y.Z`),
+   compare its `SHA256SUMS.txt` with the release notes, and sign it on the
+   offline machine: `minisign -Sm desktop-X.Y.Z/SHA256SUMS.txt -s <release key>`.
+4. `../scripts/publish-desktop.sh desktop-X.Y.Z <user@droplet>` verifies
+   everything against the pinned keys, uploads to
+   `/srv/darkp2p-downloads/vX.Y.Z/`, switches `latest.json` last and keeps
+   two versions. Then attach the `.minisig` to the draft and publish it.

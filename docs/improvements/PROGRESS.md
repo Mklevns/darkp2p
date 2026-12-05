@@ -614,6 +614,14 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - The stale branch `claude/upbeat-ptolemy-0imqt2` (9edec17) was not merged: it replaced the cells with "Check their docs" labels rather than facts. Its README and PROGRESS edits (relay caps, server-visible metadata) are outside 7.A and are left for their own change.
 - **Gate:** `node --test test/static.test.mjs` 15/15, `npm run check`.
 
+## Security audit #1 (Android): links and shares from other apps
+
+- **Done 2026-12-05.** From a third-party audit: `MainActivity` is exported for `ACTION_VIEW` and `ACTION_SEND*`, acted on them before the app lock was passed, joined a default-server link with no question, and sent shared URIs straight to the open room (or the next one joined). `ContentFileStore.source` opened any URI, `file://` included, with the app's own rights. Any app on the device could make DarkP2P join a room of its choosing and send the app's private files there.
+- **app:** links and shares that arrive while the app is locked are held (the latest only) and acted on after unlock. A room link from an intent always asks first (new "Join this room?" dialog; the other-server dialog is unchanged). Shared files never go to a room on their own: they wait, capped at 50, until the user taps "Send to this room" or "Discard" (room card and home screen). `join()` no longer sends waiting shares. The activity drops every intake intent it keeps, not only links.
+- **service:** `SendableUris` (pure, tested): only `content://` URIs whose provider is another app's; this app's own authorities are refused by owner and by name. After opening, the descriptor's real path (`/proc/self/fd`) is checked against the app's data, device-protected and external app directories.
+- **Tests:** `SendableUrisTest` (2 tests). The pure logic was compiled and run here with kotlinc 2.2.21. `npm run check` and `npm test` 272/272.
+- **Not run here:** `./gradlew check` and the APK builds (no Android SDK: dl.google.com is not reachable from this environment). CI's `android` job is the gate. Not exercised on a device.
+
 ## Security audit #2 and #15 (Android): onion drop server
 
 - **Done 2026-12-05.** From a third-party audit of `FileDropServer` (the onion file drop). Only someone with the drop link (onion address and token) can reach it, so these are Medium, not High.

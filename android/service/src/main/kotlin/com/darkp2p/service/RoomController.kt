@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** A file the peer offers. Names and types are already made safe to show. */
@@ -189,11 +190,17 @@ public class RoomController(
 
     /** Queues a file. It is offered when the room is ready and the files before it are done. */
     public fun enqueue(source: FileSource) {
-        scope.launch {
-            lock.withLock { waiting.addLast(source) }
+        val queued = AtomicBoolean()
+        val job = scope.launch {
+            lock.withLock {
+                waiting.addLast(source)
+                queued.set(true)
+            }
             publishQueue()
             pump(session.snapshot.value)
         }
+        // The room was left before the file got into the queue: nobody else will close it.
+        job.invokeOnCompletion { cause -> if (cause != null && !queued.get()) runCatching { source.close() } }
     }
 
     /** Cancels the file being sent, or offered. The queue carries on with the next one. */

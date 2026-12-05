@@ -59,6 +59,13 @@ fn hand_over(app: &tauri::AppHandle, args: Vec<String>, cwd: Option<PathBuf>) {
 }
 
 fn main() {
+    // Answered before any window or webview exists, so an install smoke test
+    // (the AppImage in CI) can run it with no display. Windows builds have no
+    // console: there the CLI's `darkp2p --version` is the check.
+    if std::env::args().skip(1).eq(["--version"]) {
+        println!("darkp2p-app {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let app = tauri::Builder::default()
         // First, so a second launch exits before it opens anything.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {

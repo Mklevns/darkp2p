@@ -38,6 +38,7 @@ fun HomeScreen(vm: RoomViewModel, modifier: Modifier = Modifier) {
 
         if (vm.waitingShares.isNotEmpty()) {
             Text(pluralStringResource(R.plurals.home_shared_waiting, vm.waitingShares.size, vm.waitingShares.size), color = MaterialTheme.colorScheme.primary)
+            TextButton(onClick = vm::discardWaitingShares) { Text(stringResource(R.string.shared_discard)) }
         }
 
         Button(onClick = vm::createRoom, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.home_new_room)) }
