@@ -3,6 +3,7 @@ package com.darkp2p.service
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +13,8 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
 import com.darkp2p.storage.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,12 +120,23 @@ public class ContentFileStore(context: Context, private val vault: Vault?) : Fil
      * Opens [uri] for sending. Call it when the file is chosen or shared: the open
      * descriptor stays readable after the temporary permission to the URI ends.
      *
-     * @throws IOException if it cannot be opened.
+     * Only another app's `content://` URIs are opened: never a `file://` path,
+     * nor one of this app's own providers, nor a descriptor that turns out to
+     * point into this app's private storage (see [SendableUris]).
+     *
+     * @throws IOException if it cannot be opened, or may not be.
      */
     public suspend fun source(uri: Uri): FileSource = withContext(Dispatchers.IO) {
+        val authority = uri.authority
+        val owner = authority?.let { runCatching { providerOwner(it) }.getOrNull() }
+        if (!SendableUris.allowed(uri.scheme, authority, appContext.packageName, owner)) throw IOException("not a file another app shared")
         val name = FileNames.safe(displayName(uri) ?: uri.lastPathSegment ?: "")
         val mime = FileNames.safeMime(resolver.getType(uri))
         val pfd = resolver.openFileDescriptor(uri, "r") ?: throw IOException("could not open the file")
+        if (pointsIntoPrivateStorage(pfd)) {
+            runCatching { pfd.close() }
+            throw IOException("not a file another app shared")
+        }
         val size = pfd.statSize
         if (size >= 0) return@withContext DescriptorSource(name, size, mime, pfd)
 
@@ -134,6 +148,38 @@ public class ContentFileStore(context: Context, private val vault: Vault?) : Fil
         } finally {
             runCatching { pfd.close() }
         }
+    }
+
+    private fun providerOwner(authority: String): String? {
+        val pm = appContext.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.resolveContentProvider(authority, PackageManager.ComponentInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.resolveContentProvider(authority, 0)
+        }
+        return info?.packageName
+    }
+
+    // Where the descriptor really leads. A descriptor with no path to read
+    // (a pipe, a socket) is no file of this app's.
+    private fun pointsIntoPrivateStorage(pfd: ParcelFileDescriptor): Boolean {
+        val path = try {
+            Os.readlink("/proc/self/fd/${pfd.fd}")
+        } catch (e: ErrnoException) {
+            return false
+        }
+        return SendableUris.insidePrivate(path, privateRoots)
+    }
+
+    // This app's own storage, under every name the kernel may report it by.
+    private val privateRoots: List<File> by lazy {
+        listOfNotNull(
+            appContext.dataDir,
+            appContext.createDeviceProtectedStorageContext().dataDir,
+            appContext.getExternalFilesDir(null)?.parentFile,
+            appContext.externalCacheDir?.parentFile,
+        ).flatMap { root -> listOfNotNull(root, runCatching { root.canonicalFile }.getOrNull()) }.distinct()
     }
 
     private class DescriptorSource(override val name: String, override val size: Long, override val mime: String, private val pfd: ParcelFileDescriptor) : FileSource {

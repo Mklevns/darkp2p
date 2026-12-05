@@ -32,10 +32,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 
 enum class Screen { HOME, ROOM, SETTINGS, PRO, SCANNER, DROP }
+
+/**
+ * A room link waiting for the user's yes. [otherServer]: the link is for a server
+ * other than the default one. Otherwise it came from another app, which must not
+ * be able to put the user in a room of its choosing without asking.
+ */
+data class JoinRequest(val link: RoomLink, val otherServer: Boolean)
 
 /** The app's state above any one screen: which room is open, what is waiting to be sent, what the Pro screen shows. */
 class RoomViewModel(app: Application) : AndroidViewModel(app) {
@@ -50,8 +59,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** A message for the user (a string resource), shown once. */
     var message by mutableStateOf<Int?>(null)
 
-    /** A link to a server other than the default one, waiting for the user's yes. */
-    var confirm by mutableStateOf<RoomLink?>(null)
+    /** A link waiting for the user's yes: one for another server, or one another app opened. */
+    var confirm by mutableStateOf<JoinRequest?>(null)
         private set
 
     var link by mutableStateOf<RoomLink?>(null)
@@ -63,7 +72,11 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     /** What happened in the room, newest last: (text, file name or null). */
     val activity = mutableStateListOf<Pair<Int, String?>>()
 
-    /** Files shared into the app before a room was open. Opened already, so they stay readable. */
+    /**
+     * Files another app shared, opened already so they stay readable. They go to
+     * a room only when the user says so ([sendWaitingShares]): an app cannot send
+     * files anywhere by sharing them. At most [MAX_WAITING_SHARES].
+     */
     val waitingShares = mutableStateListOf<FileSource>()
 
     // ---- Pro ----
@@ -112,13 +125,24 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Links ----
 
-    /** Acts on a link, a scanned code or pasted text. Returns false if it was none of those. */
-    fun open(text: String?): Boolean {
+    /**
+     * Acts on a link, a scanned code or pasted text. Returns false if it was none of those.
+     *
+     * [fromOtherApp]: the link came in an intent, which any app on the device can
+     * send. Its room is then joined only once the user says yes.
+     */
+    fun open(text: String?, fromOtherApp: Boolean = false): Boolean {
         val intakes = LinkIntake.parse(text)
         for (intake in intakes) {
             when (intake) {
-                is Intake.PaymentReturn -> onPaymentId(intake.paymentId)
-                is Intake.Room -> if (intake.trusted) join(intake.link) else confirm = intake.link
+                is Intake.PaymentReturn -> onPaymentId(intake.paymentId, fromOtherApp)
+                is Intake.Room -> when {
+                    intake.trusted && !fromOtherApp -> join(intake.link)
+                    // A question on screen keeps its own link: a later one does not take its place
+                    // behind the user's back (both could name the same server).
+                    confirm != null -> Unit
+                    else -> confirm = JoinRequest(intake.link, otherServer = !intake.trusted)
+                }
                 Intake.Nothing -> Unit
             }
         }
@@ -126,9 +150,11 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun confirmJoin(yes: Boolean) {
+        // Another join is under way: the question stays until it can be answered.
+        if (yes && joining) return
         val pending = confirm
         confirm = null
-        if (yes && pending != null) join(pending)
+        if (yes && pending != null) join(pending.link)
     }
 
     fun createRoom() = join(RoomLink.generate(DEFAULT_ORIGIN, SecureRandom()))
@@ -197,7 +223,6 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
                     // The service left the room by itself (idle, or Android's time limit).
                     launch { svc.controller.first { it !== room }.let { onRoomGone() } }
                 }
-                waitingShares.toList().also { waitingShares.clear() }.forEach(room::enqueue)
                 refreshPro()
             } finally {
                 joining = false
@@ -237,20 +262,65 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.HOME
     }
 
-    /** Files picked or shared. Each is opened now; with no room open they wait for one. */
-    fun send(uris: List<Uri>) {
+    /**
+     * Files to send. Each is opened now. Files the user picked in the app go to the
+     * open room; files [fromOtherApp] wait in [waitingShares] until the user sends them.
+     */
+    fun send(uris: List<Uri>, fromOtherApp: Boolean = false) {
         viewModelScope.launch {
-            for (uri in uris) {
-                val source = runCatching { graph.store.source(uri) }.getOrNull()
-                if (source == null) {
-                    log(R.string.notice_open_failed, uri.lastPathSegment?.takeLast(40))
-                    continue
+            // One batch at a time, in the order given: files keep their order, and the
+            // cap below counts every file that is already waiting.
+            intakeLock.withLock {
+                val generation = sharesGeneration
+                for (uri in uris) {
+                    if ((fromOtherApp || _controller.value == null) && waitingShares.size >= MAX_WAITING_SHARES) {
+                        message = R.string.shared_too_many
+                        break
+                    }
+                    val source = runCatching { graph.store.source(uri) }.getOrNull()
+                    if (source == null) {
+                        log(R.string.notice_open_failed, uri.lastPathSegment?.takeLast(40))
+                        continue
+                    }
+                    // The user discarded the waiting files while this one was opening: it goes too.
+                    if (sharesGeneration != generation) {
+                        runCatching { source.close() }
+                        break
+                    }
+                    // The room as it is now: it may have changed while the file was opening.
+                    val room = _controller.value
+                    if (room != null && !fromOtherApp) room.enqueue(source) else waitingShares += source
                 }
-                val room = _controller.value
-                if (room != null) room.enqueue(source) else waitingShares += source
             }
         }
     }
+
+    // Serializes send(); sharesGeneration counts discards, so a file still opening is not kept after one.
+    private val intakeLock = Mutex()
+    private var sharesGeneration = 0
+
+    /** The user said yes: the shared files go to the open room, in the order they came. */
+    fun sendWaitingShares() {
+        val room = _controller.value ?: return
+        waitingShares.toList().also { waitingShares.clear() }.forEach(room::enqueue)
+    }
+
+    /** The user said no: the shared files are let go and never sent, nor any still opening. */
+    fun discardWaitingShares() {
+        sharesGeneration += 1
+        waitingShares.toList().also { waitingShares.clear() }.forEach { runCatching { it.close() } }
+    }
+
+    /** More files were shared at once than can wait: the rest were not taken. */
+    fun onSharesCut() {
+        message = R.string.shared_cut
+    }
+
+    /**
+     * A link or share that arrived while the app was locked, kept here so that it
+     * outlives the activity being recreated; the activity acts on it after unlock.
+     */
+    var heldIntent: Intent? = null
 
     fun accept(target: SaveTarget) = _controller.value?.accept(target)
 
@@ -287,8 +357,19 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A payment ID from the payment provider's return link, or typed in by the buyer. */
-    fun onPaymentId(paymentId: String) {
+    /**
+     * A payment ID, typed on the Pro screen or in a payment return link. A link from
+     * another app ([fromOtherApp]) only fills in a missing ID and never replaces one the
+     * claim already has: any app can send such a link, and a wrong ID would stop the
+     * real payment being collected. Typing it on the Pro screen can always change it.
+     */
+    fun onPaymentId(paymentId: String, fromOtherApp: Boolean = false) {
         viewModelScope.launch {
+            val known = graph.vault.pendingClaim()?.claim?.paymentId
+            if (fromOtherApp && known != null && known != paymentId.trim()) {
+                message = R.string.pro_payment_id_kept
+                return@launch
+            }
             if (graph.claims.onPaymentReturn(paymentId.trim())) {
                 ClaimWorker.schedule(context)
                 screen = Screen.PRO
@@ -357,5 +438,10 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         connection = null
         service = null
         waitingShares.forEach { runCatching { it.close() } }
+    }
+
+    companion object {
+        /** Shared files that can wait for the user's yes at once; more are refused. */
+        const val MAX_WAITING_SHARES = 50
     }
 }

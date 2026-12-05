@@ -50,13 +50,35 @@ class MainActivity : FragmentActivity() {
             val prefs by vm.graph.settings.prefs.collectAsState()
             AppUi(vm, prefs, locked = locked && prefs.lock, onUnlock = ::unlock, canLock = lockAvailable)
         }
-        if (savedInstanceState == null) handle(intent)
+        if (savedInstanceState == null) intake(intent)
         if (locked) unlock()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handle(intent)
+        intake(intent)
+    }
+
+    private fun isLocked(): Boolean = locked && vm.graph.settings.prefs.value.lock
+
+    // Links and shares from other apps: acted on now, or held until the app is unlocked.
+    private fun intake(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action !in INTAKE_ACTIONS) return
+        // The link holds the room key, the share names files: the activity keeps no copy
+        // of either, so neither is handed back later or shown in a system dump.
+        setIntent(Intent(Intent.ACTION_MAIN).setClass(this, MainActivity::class.java))
+        // Any app can send one, so while locked it waits (the latest only, in the view
+        // model so that recreating the activity does not lose it) until the user unlocks.
+        if (isLocked()) vm.heldIntent = intent else handle(intent)
+    }
+
+    private fun onUnlocked() {
+        locked = false
+        vm.heldIntent?.let {
+            vm.heldIntent = null
+            handle(it)
+        }
     }
 
     override fun onStop() {
@@ -72,12 +94,8 @@ class MainActivity : FragmentActivity() {
 
     private fun handle(intent: Intent?) {
         when (intent?.action) {
-            Intent.ACTION_VIEW -> {
-                // The link holds the room key. Use it, then drop it from the intent this
-                // activity keeps, so it is not handed back later or shown in a system dump.
-                vm.open(intent.dataString)
-                setIntent(Intent(Intent.ACTION_MAIN).setClass(this, MainActivity::class.java))
-            }
+            // Another app may have sent it: the room is joined only if the user says yes.
+            Intent.ACTION_VIEW -> vm.open(intent.dataString, fromOtherApp = true)
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -85,7 +103,7 @@ class MainActivity : FragmentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-                uri?.let { vm.send(listOf(it)) }
+                uri?.let { vm.send(listOf(it), fromOtherApp = true) }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -94,7 +112,10 @@ class MainActivity : FragmentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
-                uris?.let { vm.send(it.take(MAX_SHARED_FILES)) }
+                uris?.let {
+                    if (it.size > MAX_SHARED_FILES) vm.onSharesCut()
+                    vm.send(it.take(MAX_SHARED_FILES), fromOtherApp = true)
+                }
             }
         }
     }
@@ -106,14 +127,14 @@ class MainActivity : FragmentActivity() {
     private fun unlock() {
         if (!canLock()) {
             // The device's screen lock was removed since: there is nothing to ask for.
-            locked = false
+            onUnlocked()
             return
         }
         val prompt = BiometricPrompt(
             this, ContextCompat.getMainExecutor(this),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    locked = false
+                    onUnlocked()
                 }
             },
         )
@@ -124,5 +145,6 @@ class MainActivity : FragmentActivity() {
 
     private companion object {
         const val MAX_SHARED_FILES = 50
+        val INTAKE_ACTIONS = setOf(Intent.ACTION_VIEW, Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE)
     }
 }
