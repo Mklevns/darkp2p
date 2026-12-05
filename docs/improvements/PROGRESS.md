@@ -495,3 +495,45 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - The interop file's `Origin` regex escapes every regex metacharacter in the host (CodeQL).
   - Not changed: a malformed frame on the peer's chat stream still aborts an incoming file. The page and Android do the same, so changing only the desktop would break parity; this is left as a separate cross-client task.
   - Gates: cargo 122/122 with fmt, clippy, purity and deny; npm 272/272; interop 13/13.
+
+## Phase D3: storage and transfer features (Track D)
+
+- **Start gate:** passed on f9eb4bd before any change. npm 272/272, cargo 122/122 with fmt, clippy, purity (and self-test) and deny, interop 13/13. PR #39 was green on that commit.
+- **storage** (`desktop/storage`): `names`, `hash`, `space`, `sink`, `source` and `tar`; PLAN D3 "As built" has the details. The CLI's file code is now a thin `TransferIo` over it.
+  - **Dependencies:** `fs4` 1.1 for free space without `unsafe` (the workspace forbids it); `sha2` 0.10, the copy `protocol` already uses; getrandom. `fs4` brings a second `windows-link`, which `cargo deny` warns about and allows (not a crypto crate). `cargo deny check` passes.
+- **cli:**
+  - `send` takes folders, each sent as one `<folder>.tar`.
+  - `receive --extract` unpacks received archives.
+  - An offer that would leave under 64 MiB free is declined with `size`.
+  - New stdout lines: `sha256 <hex>` for each file sent or saved, and `extracted n files`.
+- **Bounded state** (RULES):
+  - write buffer 1 MiB per incoming file, behind the D2 file queue (1 024 operations) and the credit window;
+  - folder listings capped at 100 000 entries, 64 levels and 4 096-byte paths;
+  - pax and long-name records capped at 64 KiB;
+  - unpacked content capped at the archive's own size;
+  - free-name attempts capped at 1 000.
+- **Logging** (RULES): `Debug` on `PartFile`, `Saved`, `Source`, `TarSource`, `Extracted` and `StreamHash` shows sizes and counts only. The CLI never prints a name or a path; extraction errors carry no path.
+- **Gate:**
+  - **4 GB transfer** (release CLI, `DARKP2P_BIG_MB=4096`; persistent browser profile): CLI to page 256 s and page to CLI 65 s, both SHA-256 matching. The CLI's peak resident memory was 13 MB sending and 11 MB receiving, against a 150 MB limit.
+    - The first run used a fresh browser context and failed. The page streamed into its private storage, which a fresh context keeps in memory with a small quota, and aborted with "Writing to disk failed". The CLI ended cleanly with `ReceiverAborted`.
+    - The test now gives the page a profile on disk (`persistent: true` in `chromium.mjs`). CI runs the same test at 256 MB.
+  - **10 001-file folder:** CLI to page, the browser's download is one archive that the system `tar` lists (10 001 files) and unpacks to the same tree, with the same SHA-256 as the CLI's. CLI to CLI with `--extract`, the same tree appears and no archive is left.
+  - **Hostile names and tar traversal:** storage unit tests cover:
+    - bidi and zero-width characters, `CON`/`nul.txt`/`COM¹`, trailing dots, separators;
+    - `..`, nested `..`, absolute paths, backslash and drive paths, through pax as well;
+    - symbolic and hard links, character devices, FIFOs, unknown types;
+    - a bad checksum, an oversized pax size, a path past 64 levels.
+    Each archive is refused and leaves nothing. Archives we build are also checked against the system `tar`.
+  - **Full disk:** a part-file store that fails with `StorageFull` (unit), and end to end on a 640 MB tmpfs. A 512 MB file that would not leave 64 MB is declined, and the page shows "too large for the peer". Once there is room, the disk is filled as soon as the part file appears: the CLI ends with `ReceiveAborted`, the page logs "Receiver aborted … (disk)", and only the filler is left.
+    - CI mounts the tmpfs through sudo, and `DARKP2P_REQUIRE_TMPFS=1` keeps that test from skipping there.
+  - **Defect the gate found:** in the full suite, the page sometimes never learned of the CLI's `disk` abort and saw only "Send interrupted". The CLI exits as soon as the transfer is aborted. Closing its WebRTC connection aborted the DataChannel writer and closed the connection while the abort frame was still queued.
+    - Fix: on a clean close, `PeerHandle::closed` now closes the frame queue. The writer finishes what is queued, and the task waits until the DataChannel has nothing outstanding before closing the connection, all within the existing 3 s close timeout.
+    - The free-space and direct tests then passed 3 runs of 3, and the whole file passed (below).
+  - **Long paths:** a unit test unpacks and re-reads a path of over 400 characters. On the Windows CI job that goes through the canonicalized `\\?\` destination.
+  - **Not covered:** the CLI ↔ Android run (no SDK here, as in D2).
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 142/142 PASS (storage 21), purity gate and self-test PASS, `cargo deny check` PASS.
+  - `test/interop/desktop.mjs` (debug CLI, `DARKP2P_REQUIRE_TMPFS=1`): 16/16 PASS in two full runs, 3 of them new.
+  - `DARKP2P_BIG_MB=4096` with the release CLI: PASS.
+  - `android/` was not touched.

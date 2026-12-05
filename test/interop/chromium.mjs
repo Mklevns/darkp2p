@@ -10,11 +10,14 @@ import { createRequire } from 'node:module';
 
 let browser = null;
 
+function playwrightChromium() {
+  const require = createRequire(import.meta.url);
+  return require(process.env.DARKP2P_PLAYWRIGHT || 'playwright').chromium;
+}
+
 async function launch() {
   if (browser) return browser;
-  const require = createRequire(import.meta.url);
-  const { chromium } = require(process.env.DARKP2P_PLAYWRIGHT || 'playwright');
-  browser = await chromium.launch();
+  browser = await playwrightChromium().launch();
   return browser;
 }
 
@@ -24,15 +27,21 @@ export async function closeBrowser() {
 }
 
 // The same surface as the pages of test/helpers/page.mjs that peer.mjs uses.
-export async function loadChromiumPage({ port, hash, forceWsRelay }) {
-  const context = await (await launch()).newContext({ acceptDownloads: true });
+// `persistent`: a profile on disk, whose private storage holds gigabytes. A
+// fresh context keeps that storage in memory, with a quota to match.
+export async function loadChromiumPage({ port, hash, forceWsRelay, persistent = false }) {
+  const profile = persistent ? mkdtempSync(join(tmpdir(), 'darkp2p-profile-')) : null;
+  const context = persistent
+    ? await playwrightChromium().launchPersistentContext(profile, { acceptDownloads: true })
+    : await (await launch()).newContext({ acceptDownloads: true });
   const page = await context.newPage();
   // Without a save dialog (as in Firefox) the page streams to its private
   // storage and hands the file over as a download. Nobody could answer a
   // native dialog in a headless browser.
   await page.addInitScript(() => { delete window.showSaveFilePicker; });
   const downloads = [];
-  page.on('download', (d) => downloads.push(d.path().then((p) => readFileSync(p))));
+  // Paths, not bytes: a download may be gigabytes.
+  page.on('download', (d) => downloads.push(d.path()));
   if (forceWsRelay) {
     // The page reads the box when its peer arrives; tick it as soon as it exists.
     await page.addInitScript(() => {
@@ -95,8 +104,17 @@ export async function loadChromiumPage({ port, hash, forceWsRelay }) {
     },
     async download(index, timeoutMs) {
       await waitFor(async () => downloads.length > index, `download ${index}`, timeoutMs);
-      const bytes = await downloads[index];
+      const bytes = readFileSync(await downloads[index]);
       return { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    },
+    // The download's file, for one too large to read into memory.
+    async downloadPath(index, timeoutMs) {
+      await waitFor(async () => downloads.length > index, `download ${index}`, timeoutMs);
+      return downloads[index];
+    },
+    // Offers the file at `path` as it is on disk (no copy, no size limit).
+    async sendPath(path) {
+      await page.setInputFiles('#fileInput', path);
     },
     async setForceWsRelay(checked) {
       await page.setChecked('#forceWsRelay', checked);
@@ -135,6 +153,7 @@ export async function loadChromiumPage({ port, hash, forceWsRelay }) {
     focus: (selector) => page.focus(selector),
     async close() {
       await context.close();
+      if (profile) rmSync(profile, { recursive: true, force: true });
     },
   };
 }

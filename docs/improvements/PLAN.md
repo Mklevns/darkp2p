@@ -413,6 +413,47 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
   * A 10 000-file folder.
   * Hostile-name and tar-traversal unit tests.
   * A simulated full disk.
+* **As built:**
+  * **Dependencies** (`storage`): `fs4` 1.1 (free space with no `unsafe`, through rustix; the workspace forbids `unsafe`), `sha2` 0.10 (the copy `protocol` already uses) and getrandom. `fs4` brings a second `windows-link`, which `cargo deny` warns about but allows: it is not a crypto crate.
+  * **Modules:** `names` (safe names, free names, the `\\?\` destination), `hash`, `space`, `sink`, `source` and `tar`. `cli/src/files.rs` is now a thin `TransferIo` over them.
+  * **Receiving** (`sink.rs`):
+    * Chunks go to a hidden `.darkp2p-<random>.part` through a 1 MiB write buffer. The runner's file queue (1 024 operations, D2) and the transfer's credit window bound what waits in memory.
+    * At commit the part file is flushed and fsynced, a free final name is reserved with an exclusive create, the part file is renamed over it, and the directory is fsynced (Linux and macOS).
+    * A part file that is not committed is deleted, also on drop.
+    * A write error (`ENOSPC` included) is `SinkFailed`, which the machine already turns into an abort with `disk` (D1).
+  * **Free space** (`space.rs`): an offer is declined with `size` unless it leaves 64 MiB free. With `--extract`, a `.tar` must fit twice, since the unpacked folder sits beside the archive until the archive is deleted. The CLI keeps waiting after a decline; the sender sees the page's "too large for the peer" notice.
+  * **Destination:** `names::destination` canonicalizes the directory once. On Windows that is the `\\?\` form, so paths under it may pass 260 characters without a per-path prefix.
+  * **SHA-256** (`hash.rs`):
+    * Taken over the bytes as they are written or read. The CLI prints `sha256 <hex>` before `sent n/m` and `saved n/m`.
+    * A chunk read twice (a retry) is hashed once. A read that skips ahead leaves no hash rather than a wrong one.
+  * **Sending** (`source.rs`): a file's size and modification time are checked again at its last byte, and a shorter file fails the read. Either way the transfer ends with `ChunkReadFailed` rather than sending a file that is not the one offered.
+  * **Folders** (`tar.rs`, decision D-5):
+    * `TarSource::scan` lists the folder once without following links, in name order, and lays the archive out. Its exact size is known before the offer, and any byte range is produced on demand (`read_at`), holding one open file at a time.
+    * The format is POSIX ustar, with pax records for paths over 100 bytes and sizes past 8 GiB.
+    * Every entry has mtime 0, uid and gid 0, no owner names, and mode 644 or 755: nothing about the sender's machine but names and content.
+    * Links and special files are left out, and the CLI says how many. Past 100 000 entries, 64 levels or 4 096-byte paths the folder is refused before the offer.
+  * **Unpacking** (`tar::extract`, `receive --extract`):
+    * The archive is unpacked into a hidden staging folder, then moved to a free name: its single top folder's name, or the archive's.
+    * Only regular files and folders are made, each name through `safe_component` (`safe_file_name` that keeps a leading dot). Nothing is ever created as a link, so nothing can lead out of the staging folder.
+    * The whole archive is refused, and nothing is left, on any of:
+      * an absolute path, a drive letter, a `..` (with `/` or `\\` as separator);
+      * a symbolic or hard link, a device or a FIFO, an unknown entry type;
+      * a bad checksum, or a pax or long-name record over 64 KiB;
+      * more than 100 000 entries, 64 levels or 4 096-byte paths, or more content than the archive's own size.
+    * A refused or failed archive is kept, and the CLI says so. An unpacked one is deleted.
+  * **Hostile names** (`names.rs`, for files and for each folder entry):
+    * Removed: direction and zero-width characters (U+200B–200F, 202A–202E, 2060–2064, 2066–2069, 061C, FEFF).
+    * Replaced with `_`: separators and characters Windows refuses.
+    * Trimmed: leading dots (files only), and trailing dots and spaces.
+    * Prefixed with `_`: reserved device names, with any extension (`CON`, `nul.txt`, `COM1`–`COM9`, `COM¹`–`COM³`, `LPT…`, `CONIN$`).
+    * Length: at most 200 bytes, with the extension kept.
+  * **Closing a WebRTC connection** (`transport`, found by this gate): the queued frames are written and the DataChannel drained before the connection closes, within the 3 s close timeout. Otherwise an abort sent just before exit (such as `disk`) could be lost.
+  * **Queue:** `send` already took several paths one after another (D2), and now folders among them. The page's queue (4.A) is unchanged.
+  * **Gate** (`test/interop/desktop.mjs`, three new tests):
+    * **Large file:** both ways with the page; the CLI's peak resident memory is read from `/proc`, and both sides' SHA-256 must match. The size is `DARKP2P_BIG_MB`: 256 in CI, 4 096 for this phase's gate (run with the release build; see PROGRESS).
+    * **Folder:** a 10 001-file folder from the CLI is one `.tar` that the browser downloads and the system `tar` lists and unpacks to the same tree. CLI to CLI with `--extract`, the same folder appears with no archive left.
+    * **Full disk:** on a 640 MB tmpfs, a 512 MB file that would not leave 64 MB is declined with `size`. Once room is made, the disk is filled as soon as the part file appears: the CLI aborts with `disk`, the page shows it, and no part file is left.
+      * In CI the tmpfs comes from passwordless sudo; `DARKP2P_REQUIRE_TMPFS=1` makes that test fail rather than skip if it cannot mount one.
 
 ### Phase D4: Desktop app and OS integration
 * **Goal:** the everyday app on both OSes.

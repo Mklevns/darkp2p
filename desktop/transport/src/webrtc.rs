@@ -110,7 +110,9 @@ impl PeerHandle {
     /// close to be sent: a process about to exit uses this, so the peer learns
     /// at once that the tunnel is gone instead of waiting for ICE to time out.
     pub async fn closed(self) {
-        // Dropping the command queue makes the task close the connection.
+        // Dropping the frame queue lets the writer finish what is queued;
+        // dropping the command queue makes the task flush and close.
+        drop(self.frames);
         drop(self.commands);
         let mut task = self.task;
         if tokio::time::timeout(CLOSE_TIMEOUT, &mut task)
@@ -270,6 +272,7 @@ impl Session {
 
         let mut frames = Some(frames);
         let mut tasks: Vec<AbortOnDrop> = Vec::new();
+        let mut writer: Option<(AbortOnDrop, Arc<dyn DataChannel>)> = None;
         let mut pending: Vec<RTCIceCandidateInit> = Vec::new();
         let mut remote_set = false;
         let result = loop {
@@ -296,7 +299,8 @@ impl Session {
                 Some(channel) = channels.recv() => {
                     if let Some(frames) = frames.take() {
                         tasks.push(AbortOnDrop(tokio::spawn(read_loop(self.pc, channel.clone(), self.poster.clone()))));
-                        tasks.push(AbortOnDrop(tokio::spawn(send_loop(channel, frames, self.poster.clone()))));
+                        let send = tokio::spawn(send_loop(channel.clone(), frames, self.poster.clone()));
+                        writer = Some((AbortOnDrop(send), channel));
                     } else {
                         let _ = channel.close().await;
                     }
@@ -318,6 +322,12 @@ impl Session {
                 }
             }
         };
+        if result.is_ok()
+            && let Some((send, channel)) = writer.as_mut()
+        {
+            flush(&mut send.0, channel.as_ref()).await;
+        }
+        drop(writer);
         drop(tasks);
         let _ = pc.close().await;
         result
@@ -377,6 +387,17 @@ async fn read_loop(pc: u64, channel: Arc<dyn DataChannel>, poster: Poster) {
         }
     }
     poster.post(RoomInput::DataChannelClosed { pc }).await;
+}
+
+/// On a clean close: the frames still queued (the last one may be an abort the
+/// peer must see) are written, and the DataChannel is given time to put them
+/// on the wire before the connection closes. The caller bounds the wait
+/// ([`CLOSE_TIMEOUT`]).
+async fn flush(send: &mut JoinHandle<()>, channel: &dyn DataChannel) {
+    let _ = send.await;
+    while channel.outstanding_bytes().await.unwrap_or(0) > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 async fn send_loop(channel: Arc<dyn DataChannel>, mut frames: OutReceiver, poster: Poster) {
