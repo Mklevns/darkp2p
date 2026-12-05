@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 
@@ -133,8 +135,14 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         val intakes = LinkIntake.parse(text)
         for (intake in intakes) {
             when (intake) {
-                is Intake.PaymentReturn -> onPaymentId(intake.paymentId)
-                is Intake.Room -> if (intake.trusted && !fromOtherApp) join(intake.link) else confirm = JoinRequest(intake.link, otherServer = !intake.trusted)
+                is Intake.PaymentReturn -> onPaymentId(intake.paymentId, fromOtherApp)
+                is Intake.Room -> when {
+                    intake.trusted && !fromOtherApp -> join(intake.link)
+                    // A question on screen keeps its own link: a later one does not take its place
+                    // behind the user's back (both could name the same server).
+                    confirm != null -> Unit
+                    else -> confirm = JoinRequest(intake.link, otherServer = !intake.trusted)
+                }
                 Intake.Nothing -> Unit
             }
         }
@@ -142,6 +150,8 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun confirmJoin(yes: Boolean) {
+        // Another join is under way: the question stays until it can be answered.
+        if (yes && joining) return
         val pending = confirm
         confirm = null
         if (yes && pending != null) join(pending.link)
@@ -258,21 +268,36 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun send(uris: List<Uri>, fromOtherApp: Boolean = false) {
         viewModelScope.launch {
-            for (uri in uris) {
-                val room = _controller.value
-                if ((fromOtherApp || room == null) && waitingShares.size >= MAX_WAITING_SHARES) {
-                    message = R.string.shared_too_many
-                    break
+            // One batch at a time, in the order given: files keep their order, and the
+            // cap below counts every file that is already waiting.
+            intakeLock.withLock {
+                val generation = sharesGeneration
+                for (uri in uris) {
+                    if ((fromOtherApp || _controller.value == null) && waitingShares.size >= MAX_WAITING_SHARES) {
+                        message = R.string.shared_too_many
+                        break
+                    }
+                    val source = runCatching { graph.store.source(uri) }.getOrNull()
+                    if (source == null) {
+                        log(R.string.notice_open_failed, uri.lastPathSegment?.takeLast(40))
+                        continue
+                    }
+                    // The user discarded the waiting files while this one was opening: it goes too.
+                    if (sharesGeneration != generation) {
+                        runCatching { source.close() }
+                        break
+                    }
+                    // The room as it is now: it may have changed while the file was opening.
+                    val room = _controller.value
+                    if (room != null && !fromOtherApp) room.enqueue(source) else waitingShares += source
                 }
-                val source = runCatching { graph.store.source(uri) }.getOrNull()
-                if (source == null) {
-                    log(R.string.notice_open_failed, uri.lastPathSegment?.takeLast(40))
-                    continue
-                }
-                if (room != null && !fromOtherApp) room.enqueue(source) else waitingShares += source
             }
         }
     }
+
+    // Serializes send(); sharesGeneration counts discards, so a file still opening is not kept after one.
+    private val intakeLock = Mutex()
+    private var sharesGeneration = 0
 
     /** The user said yes: the shared files go to the open room, in the order they came. */
     fun sendWaitingShares() {
@@ -280,10 +305,22 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
         waitingShares.toList().also { waitingShares.clear() }.forEach(room::enqueue)
     }
 
-    /** The user said no: the shared files are let go and never sent. */
+    /** The user said no: the shared files are let go and never sent, nor any still opening. */
     fun discardWaitingShares() {
+        sharesGeneration += 1
         waitingShares.toList().also { waitingShares.clear() }.forEach { runCatching { it.close() } }
     }
+
+    /** More files were shared at once than can wait: the rest were not taken. */
+    fun onSharesCut() {
+        message = R.string.shared_cut
+    }
+
+    /**
+     * A link or share that arrived while the app was locked, kept here so that it
+     * outlives the activity being recreated; the activity acts on it after unlock.
+     */
+    var heldIntent: Intent? = null
 
     fun accept(target: SaveTarget) = _controller.value?.accept(target)
 
@@ -320,8 +357,19 @@ class RoomViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A payment ID from the payment provider's return link, or typed in by the buyer. */
-    fun onPaymentId(paymentId: String) {
+    /**
+     * A payment ID, typed on the Pro screen or in a payment return link. A link from
+     * another app ([fromOtherApp]) only fills in a missing ID and never replaces one the
+     * claim already has: any app can send such a link, and a wrong ID would stop the
+     * real payment being collected. Typing it on the Pro screen can always change it.
+     */
+    fun onPaymentId(paymentId: String, fromOtherApp: Boolean = false) {
         viewModelScope.launch {
+            val known = graph.vault.pendingClaim()?.claim?.paymentId
+            if (fromOtherApp && known != null && known != paymentId.trim()) {
+                message = R.string.pro_payment_id_kept
+                return@launch
+            }
             if (graph.claims.onPaymentReturn(paymentId.trim())) {
                 ClaimWorker.schedule(context)
                 screen = Screen.PRO

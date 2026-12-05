@@ -18,6 +18,7 @@
     </plurals>
     <string name="shared_discard">Discard</string>
     <string name="shared_too_many">Too many shared files are waiting. Send or discard them first.</string>
+    <string name="shared_cut">Only the first 50 shared files were taken.</string>
 
     <!-- Joining another server -->
     <string name="confirm_host_title">Connect to another server?</string>
@@ -184,6 +185,7 @@
     <string name="pro_payment_id_note">If you paid and no token arrives, enter the payment ID shown on the payment page.</string>
     <string name="pro_payment_id_submit">Check payment</string>
     <string name="pro_payment_id_bad">That is not a payment ID.</string>
+    <string name="pro_payment_id_kept">A payment link from another app was ignored: this purchase already has a payment ID. Enter it on the Pro screen to change it.</string>
     <string name="pro_no_record">This device has no record of a checkout. Use the device that started the payment.</string>
     <string name="pro_partial">The payment was less than the invoice, so no token was issued. Contact support with your payment ID.</string>
     <string name="pro_expired">The payment check ended after 48 hours. Contact support with your payment ID if you paid.</string>

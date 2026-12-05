@@ -29,12 +29,6 @@ class MainActivity : FragmentActivity() {
     /** Whether the device has a screen lock to ask for. It can be set or removed while the app is in the background. */
     private var lockAvailable by mutableStateOf(false)
 
-    /**
-     * A link or share that arrived while the app was locked. Any app can send one,
-     * so it is acted on only once the user is past the lock; only the latest is kept.
-     */
-    private var held: Intent? = null
-
     override fun onResume() {
         super.onResume()
         lockAvailable = canLock()
@@ -74,13 +68,15 @@ class MainActivity : FragmentActivity() {
         // The link holds the room key, the share names files: the activity keeps no copy
         // of either, so neither is handed back later or shown in a system dump.
         setIntent(Intent(Intent.ACTION_MAIN).setClass(this, MainActivity::class.java))
-        if (isLocked()) held = intent else handle(intent)
+        // Any app can send one, so while locked it waits (the latest only, in the view
+        // model so that recreating the activity does not lose it) until the user unlocks.
+        if (isLocked()) vm.heldIntent = intent else handle(intent)
     }
 
     private fun onUnlocked() {
         locked = false
-        held?.let {
-            held = null
+        vm.heldIntent?.let {
+            vm.heldIntent = null
             handle(it)
         }
     }
@@ -116,7 +112,10 @@ class MainActivity : FragmentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
-                uris?.let { vm.send(it.take(MAX_SHARED_FILES), fromOtherApp = true) }
+                uris?.let {
+                    if (it.size > MAX_SHARED_FILES) vm.onSharesCut()
+                    vm.send(it.take(MAX_SHARED_FILES), fromOtherApp = true)
+                }
             }
         }
     }
