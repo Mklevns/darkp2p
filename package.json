@@ -12,6 +12,6 @@
     "check:compose": "sh scripts/compose-gate.sh"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.1"
   }
 }
