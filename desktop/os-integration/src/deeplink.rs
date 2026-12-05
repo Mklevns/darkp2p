@@ -107,6 +107,23 @@ pub enum Launch {
     Send(Vec<PathBuf>),
 }
 
+impl Launch {
+    /// Relative `--send` paths made absolute against `cwd`: the directory
+    /// of the launch that gave them, which a running app (handed the
+    /// arguments of a second launch) does not share.
+    pub fn resolved_against(self, cwd: &std::path::Path) -> Self {
+        match self {
+            Self::Send(paths) => Self::Send(
+                paths
+                    .into_iter()
+                    .map(|p| if p.is_relative() { cwd.join(p) } else { p })
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+}
+
 /// Why a command line was not followed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchError {
@@ -265,5 +282,18 @@ mod tests {
             parse_args(&args(&["https://example.org/page"])).unwrap_err(),
             LaunchError::NotARoomLink
         );
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_launchs_directory() {
+        let cwd = std::env::temp_dir();
+        let abs = cwd.join("b");
+        let launch = parse_args(&args(&["--send", "a", abs.to_str().unwrap()]))
+            .unwrap()
+            .resolved_against(&cwd);
+        match launch {
+            Launch::Send(p) => assert_eq!(p, [cwd.join("a"), abs]),
+            other => panic!("{other:?}"),
+        }
     }
 }

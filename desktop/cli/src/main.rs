@@ -357,6 +357,8 @@ struct Outbox {
     /// The I/O state holds item `next`, opened, for an offer the room has not
     /// taken yet (it stopped being ready while the item was listed).
     prepared: bool,
+    /// Item `next` was offered and the room's answer has not come yet.
+    offering: bool,
 }
 
 impl Outbox {
@@ -367,6 +369,7 @@ impl Outbox {
             self.next -= 1;
         }
         self.prepared = false;
+        self.offering = false;
     }
 }
 
@@ -408,6 +411,7 @@ async fn run(command: Command, options: Options) -> Result<(), String> {
             next: 0,
             in_flight: false,
             prepared: false,
+            offering: false,
         },
         saved: 0,
         wanted: options.count.unwrap_or(1),
@@ -574,6 +578,16 @@ async fn drive(
                 }
             }
             RoomUpdate::Chat(_) => {}
+            RoomUpdate::Offered(offered) => {
+                outbox.offering = false;
+                // Not ready: it stays prepared and is offered at the next
+                // ready snapshot. Refused: a notice ends the run.
+                if offered == Offered::Taken {
+                    outbox.prepared = false;
+                    outbox.next += 1;
+                    outbox.in_flight = true;
+                }
+            }
             RoomUpdate::Snapshot(snap) => {
                 match &snap.state {
                     RoomState::Ready(ready) => {
@@ -652,6 +666,7 @@ async fn drive(
                 if command == Command::Send
                     && snap.can_send
                     && !outbox.in_flight
+                    && !outbox.offering
                     && outbox.next < outbox.files.len()
                 {
                     if !outbox.prepared {
@@ -686,14 +701,9 @@ async fn drive(
                     let Some((name, size, mime)) = offer else {
                         return done(Err("I/O state lost".to_owned()));
                     };
-                    // Not taken (the room stopped being ready while the item was
-                    // listed): it stays prepared and is offered at the next ready
-                    // snapshot. A refusal comes with a notice, which ends the run.
-                    if room.offer(Hidden(name), size, mime).await == Offered::Taken {
-                        outbox.prepared = false;
-                        outbox.next += 1;
-                        outbox.in_flight = true;
-                    }
+                    // The answer comes as an update (`Offered`).
+                    room.offer(Hidden(name), size, mime).await;
+                    outbox.offering = true;
                 }
             }
         }
@@ -790,6 +800,7 @@ mod tests {
             next: 1,
             in_flight: true,
             prepared: false,
+            offering: false,
         };
         outbox.requeue();
         assert_eq!((outbox.next, outbox.in_flight), (0, false));

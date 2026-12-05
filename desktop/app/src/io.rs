@@ -39,6 +39,11 @@ impl AppIo {
         }
     }
 
+    /// Where the next accepted file goes; a part file already open stays put.
+    pub fn set_dir(&mut self, dir: PathBuf) {
+        self.dir = dir;
+    }
+
     pub fn set_outgoing(&mut self, source: Source) {
         self.outgoing = Some(source);
     }

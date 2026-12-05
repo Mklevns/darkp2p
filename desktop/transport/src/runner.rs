@@ -80,6 +80,9 @@ pub enum RoomUpdate {
     Snapshot(RoomSnapshot),
     Notice(RoomEvent),
     Chat(ChatEvent),
+    /// What the room did with the file of the last [`Room::offer`], in order
+    /// with the other updates (after the snapshot that shows a taken file).
+    Offered(Offered),
 }
 
 pub struct RoomOptions {
@@ -158,8 +161,9 @@ impl RoomEnv for SystemEnv {
 
 enum Msg {
     Input(RoomInput),
-    /// A `SendFile` whose sender learns what the room did with it.
-    Offer(RoomInput, tokio::sync::oneshot::Sender<Offered>),
+    /// A `SendFile` whose sender learns what the room did with it, from a
+    /// [`RoomUpdate::Offered`].
+    Offer(RoomInput),
     Timer(TimerId, u64),
     Close,
 }
@@ -259,16 +263,15 @@ impl Room {
         let _ = self.inbox.send(Msg::Input(input)).await;
     }
 
-    /// Offers a file (as `RoomInput::SendFile`) and says what the room did
-    /// with it. A host that prepared the file keeps it for its next offer
-    /// after [`Offered::NotReady`].
-    pub async fn offer(&self, name: Hidden, size: u64, mime: String) -> Offered {
-        let (reply, answer) = tokio::sync::oneshot::channel();
+    /// Offers a file (as `RoomInput::SendFile`). What the room did with it
+    /// comes back as a [`RoomUpdate::Offered`]: the host keeps reading
+    /// updates meanwhile, so the loop is never stuck sending one to a host
+    /// that waits for it. A host that prepared the file keeps it for its next
+    /// offer after [`Offered::NotReady`]. Nothing comes back if the room has
+    /// closed.
+    pub async fn offer(&self, name: Hidden, size: u64, mime: String) {
         let input = RoomInput::SendFile { name, size, mime };
-        if self.inbox.send(Msg::Offer(input, reply)).await.is_err() {
-            return Offered::NotReady;
-        }
-        answer.await.unwrap_or(Offered::NotReady)
+        let _ = self.inbox.send(Msg::Offer(input)).await;
     }
 
     /// Leaves the room and releases everything. Returns once no job of this
@@ -410,6 +413,7 @@ impl Runner {
                     None => break,
                 },
             };
+            let mut offered = None;
             let effects = match msg {
                 Msg::Close => break,
                 Msg::Input(input) => {
@@ -429,12 +433,12 @@ impl Runner {
                     };
                     self.machine.handle(input)
                 }
-                Msg::Offer(input, reply) => {
+                Msg::Offer(input) => {
                     let ready = self.machine.can_send();
                     let before = self.machine.outgoing().map(|t| t.transfer);
                     let effects = self.machine.handle(input);
                     let after = self.machine.outgoing().map(|t| t.transfer);
-                    let _ = reply.send(if after.is_some() && after != before {
+                    offered = Some(if after.is_some() && after != before {
                         Offered::Taken
                     } else if ready {
                         Offered::Refused
@@ -453,6 +457,11 @@ impl Runner {
                 }
             };
             if !self.execute(effects).await {
+                break;
+            }
+            if let Some(o) = offered
+                && !self.update(RoomUpdate::Offered(o)).await
+            {
                 break;
             }
         }

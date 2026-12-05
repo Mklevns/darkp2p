@@ -50,7 +50,6 @@ input[type="text"], input[type="password"] {
   color: var(--accent);
   padding: 8px 10px;
   font-size: 0.8rem;
-  outline: none;
 }
 input.short { flex: 0 0 11em; }
 button {

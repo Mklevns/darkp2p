@@ -58,11 +58,20 @@ pub enum Command {
     CancelSend,
     ClearQueue,
     CancelReceive,
-    Chat { local_id: u64, text: String },
-    SetHideIp(bool),
-    SetForceRelay(bool),
-    SetNetwork(Network),
+    Chat {
+        local_id: u64,
+        text: String,
+    },
+    /// The privacy switches, together: one command cannot be half applied.
+    SetPrivacy {
+        hide_ip: bool,
+        force_relay: bool,
+        network: Network,
+    },
     SetExtract(bool),
+    /// Where the next files are saved (`storage::names::destination` form).
+    /// A file being received keeps its place.
+    SetDir(PathBuf),
     SetToken(String),
     Reconnect,
     ResumeRelay,
@@ -129,6 +138,8 @@ pub struct RoomView {
 pub struct SessionHandle {
     tx: mpsc::Sender<Command>,
     task: tokio::task::JoinHandle<()>,
+    /// The room's server, as its link gives it.
+    origin: String,
 }
 
 impl std::fmt::Debug for SessionHandle {
@@ -143,6 +154,18 @@ impl SessionHandle {
         self.tx.try_send(command).is_ok()
     }
 
+    /// For a command that must not be dropped: `send().await` on it waits
+    /// for room in the queue (after the state lock is let go) and fails only
+    /// if the session has ended.
+    pub fn sender(&self) -> mpsc::Sender<Command> {
+        self.tx.clone()
+    }
+
+    /// The server of the room: a token for another server is never handed to it.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
     /// Leaves the room: the connection closes and a partial download is deleted.
     pub async fn leave(self) {
         drop(self.tx);
@@ -152,8 +175,9 @@ impl SessionHandle {
 
 pub fn start(config: Config, ui: Arc<dyn Ui>) -> SessionHandle {
     let (tx, rx) = mpsc::channel(COMMAND_CAPACITY);
+    let origin = config.link.origin.clone();
     let task = tokio::spawn(run(config, ui, rx));
-    SessionHandle { tx, task }
+    SessionHandle { tx, task, origin }
 }
 
 fn now_ms(epoch: Instant) -> u64 {
@@ -166,6 +190,8 @@ pub struct Outbox {
     pub queue: VecDeque<PathBuf>,
     /// The file offered and not yet settled.
     pub in_flight: Option<PathBuf>,
+    /// The file offered whose answer from the room has not come yet.
+    pub offering: Option<PathBuf>,
 }
 
 impl Outbox {
@@ -181,6 +207,24 @@ impl Outbox {
     pub fn requeue(&mut self) {
         if let Some(p) = self.in_flight.take() {
             self.queue.push_front(p);
+        }
+        if let Some(p) = self.offering.take() {
+            self.queue.push_front(p);
+        }
+    }
+
+    /// The room's answer to the file being offered.
+    pub fn offered(&mut self, offered: Offered) {
+        let Some(path) = self.offering.take() else {
+            return;
+        };
+        match offered {
+            Offered::Taken => self.in_flight = Some(path),
+            // The room stopped being ready while the item was listed: it goes
+            // back to the front and is offered at the next ready snapshot.
+            Offered::NotReady => self.queue.push_front(path),
+            // Too large, or does not fit the relay: the notice says so.
+            Offered::Refused => {}
         }
     }
 
@@ -362,11 +406,33 @@ async fn profile(network: Network) -> Result<NetworkProfile, String> {
 
 /// No room is open (no Tor proxy, or it refused to start): only settings and leaving.
 async fn wait_for_network(s: &mut Session, rx: &mut mpsc::Receiver<Command>) -> End {
+    // A room that never started still shows (connecting), with Leave, so it
+    // can be left; the log says why it did not start.
+    if s.last.is_none() {
+        s.last = Some(transport::RoomSnapshot {
+            state: RoomState::Connecting {
+                attempt: 0,
+                reconnecting: false,
+            },
+            can_send: false,
+            outgoing: None,
+            incoming: None,
+            incoming_mime: None,
+        });
+    }
+    s.dirty = true;
+    s.redraw(true);
     loop {
         match rx.recv().await {
             None => return End::Left,
-            Some(Command::SetNetwork(n)) => {
-                s.config.network = n;
+            Some(Command::SetPrivacy {
+                hide_ip,
+                force_relay,
+                network,
+            }) => {
+                s.config.hide_ip = hide_ip;
+                s.config.force_relay = force_relay;
+                s.config.network = network;
                 return End::Rejoin;
             }
             Some(other) => s.apply_offline(other),
@@ -389,13 +455,19 @@ impl Session {
         match command {
             Command::Send(paths) => self.enqueue(paths),
             Command::ClearQueue => self.outbox.queue.clear(),
-            Command::SetHideIp(on) => self.config.hide_ip = on,
-            Command::SetForceRelay(on) => self.config.force_relay = on,
             Command::SetExtract(on) => self.config.extract = on,
             Command::SetToken(t) => self.config.token = t,
+            Command::SetDir(dir) => self.set_dir(dir),
             _ => {}
         }
         self.dirty = true;
+    }
+
+    fn set_dir(&mut self, dir: PathBuf) {
+        if let Ok(mut io) = self.io.lock() {
+            io.set_dir(dir.clone());
+        }
+        self.config.dir = dir;
     }
 
     fn enqueue(&mut self, paths: Vec<PathBuf>) {
@@ -510,25 +582,24 @@ async fn on_command(s: &mut Session, room: &Room, command: Command) -> Option<En
             })
             .await
         }
-        Command::SetHideIp(on) => {
-            s.config.hide_ip = on;
-            let p = s.policy(!matches!(s.config.network, Network::Tor(_)));
-            room.post(RoomInput::SetPolicy(p)).await;
+        Command::SetPrivacy {
+            hide_ip,
+            force_relay,
+            network,
+        } => {
+            s.config.hide_ip = hide_ip;
+            s.config.force_relay = force_relay;
             s.dirty = true;
-        }
-        Command::SetForceRelay(on) => {
-            s.config.force_relay = on;
-            let p = s.policy(!matches!(s.config.network, Network::Tor(_)));
-            room.post(RoomInput::SetPolicy(p)).await;
-            s.dirty = true;
-        }
-        Command::SetNetwork(n) => {
-            if n != s.config.network {
-                s.config.network = n;
+            if network != s.config.network {
+                // The new room starts with the new policy.
+                s.config.network = network;
                 return Some(End::Rejoin);
             }
+            let p = s.policy(!matches!(s.config.network, Network::Tor(_)));
+            room.post(RoomInput::SetPolicy(p)).await;
         }
         Command::SetExtract(on) => s.config.extract = on,
+        Command::SetDir(dir) => s.set_dir(dir),
         Command::SetToken(t) => {
             s.config.token = t.clone();
             room.post(RoomInput::SetToken(Hidden(t))).await;
@@ -600,6 +671,11 @@ async fn on_update(s: &mut Session, room: &Room, update: RoomUpdate, accepting: 
             s.dirty = true;
             s.redraw(true);
         }
+        RoomUpdate::Offered(offered) => {
+            s.outbox.offered(offered);
+            s.dirty = true;
+            s.redraw(true);
+        }
         RoomUpdate::Chat(event) => {
             let view = match event {
                 ChatEvent::Received(text) => {
@@ -629,7 +705,8 @@ async fn on_update(s: &mut Session, room: &Room, update: RoomUpdate, accepting: 
                 s.ui.busy(active);
             }
             accept_incoming(s, room, &snap, accepting).await;
-            let send_now = snap.can_send && s.outbox.in_flight.is_none();
+            let send_now =
+                snap.can_send && s.outbox.in_flight.is_none() && s.outbox.offering.is_none();
             s.last = Some(snap);
             s.dirty = true;
             if send_now {
@@ -731,14 +808,9 @@ async fn offer_next(s: &mut Session, room: &Room) {
             Ok(mut io) => io.set_outgoing(source),
             Err(_) => return,
         }
-        match room.offer(Hidden(name), size, mime).await {
-            Offered::Taken => s.outbox.in_flight = Some(path),
-            // The room stopped being ready while the item was listed: it goes
-            // back to the front and is offered at the next ready snapshot.
-            Offered::NotReady => s.outbox.queue.push_front(path),
-            // Too large, or does not fit the relay: the notice says so.
-            Offered::Refused => {}
-        }
+        // The answer comes as an update (`Offered`).
+        room.offer(Hidden(name), size, mime).await;
+        s.outbox.offering = Some(path);
         return;
     }
 }
@@ -774,6 +846,30 @@ fn unpack(archive: PathBuf, ui: Arc<dyn Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rooms_answer_settles_the_offered_file() {
+        let mut o = Outbox::default();
+        let (a, b, c) = (PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c"));
+        o.offering = Some(a.clone());
+        o.offered(Offered::NotReady);
+        assert_eq!((o.queue.front(), o.offering.as_ref()), (Some(&a), None));
+        o.queue.clear();
+        o.offering = Some(b.clone());
+        o.offered(Offered::Taken);
+        assert_eq!(o.in_flight.as_ref(), Some(&b));
+        o.in_flight = None;
+        o.offering = Some(c.clone());
+        o.offered(Offered::Refused);
+        assert!(o.queue.is_empty() && o.in_flight.is_none() && o.offering.is_none());
+        // A rejoin while an answer is awaited offers the file again.
+        o.offering = Some(c.clone());
+        o.requeue();
+        assert_eq!(o.queue.front(), Some(&c));
+        // An answer with nothing offered changes nothing.
+        o.offered(Offered::Taken);
+        assert!(o.in_flight.is_none());
+    }
 
     #[test]
     fn the_queue_is_capped_and_requeues_first() {

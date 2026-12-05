@@ -16,6 +16,7 @@ mod state;
 mod tray;
 mod wording;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -38,11 +39,17 @@ fn launch_from(args: &[String]) -> (Launch, Option<&'static str>) {
     }
 }
 
-fn hand_over(app: &tauri::AppHandle, args: Vec<String>) {
+/// `cwd`: the directory of the launch that gave `args`, which relative
+/// `--send` paths are taken from.
+fn hand_over(app: &tauri::AppHandle, args: Vec<String>, cwd: Option<PathBuf>) {
     let Some(state) = app.try_state::<Arc<AppState>>().map(|s| s.inner().clone()) else {
         return;
     };
     let (launch, error) = launch_from(&args);
+    let launch = match cwd {
+        Some(cwd) => launch.resolved_against(&cwd),
+        None => launch,
+    };
     tauri::async_runtime::spawn(async move {
         if let Some(e) = error {
             state.ui().log_line(e, "err");
@@ -54,7 +61,7 @@ fn hand_over(app: &tauri::AppHandle, args: Vec<String>) {
 fn main() {
     let app = tauri::Builder::default()
         // First, so a second launch exits before it opens anything.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let args: Vec<String> = argv.into_iter().skip(1).collect();
             // A lone `darkp2p://` link comes back through the deep-link plugin.
             if let [only] = args.as_slice()
@@ -63,7 +70,7 @@ fn main() {
                 tray::show_window(app);
                 return;
             }
-            hand_over(app, args);
+            hand_over(app, args, Some(PathBuf::from(cwd)));
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
@@ -130,7 +137,7 @@ fn main() {
             });
 
             let args: Vec<String> = std::env::args().skip(1).collect();
-            hand_over(&handle, args);
+            hand_over(&handle, args, std::env::current_dir().ok());
             tauri::async_runtime::spawn(state.clone().claim_poller());
             Ok(())
         })
@@ -151,11 +158,15 @@ fn main() {
                     }
                 }
                 WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-                    let paths: Vec<_> = paths
-                        .iter()
-                        .take(deeplink::MAX_SEND_PATHS)
-                        .cloned()
-                        .collect();
+                    // Refused whole, as a launch with too many is: never a
+                    // silent part of the selection.
+                    if paths.len() > deeplink::MAX_SEND_PATHS {
+                        state
+                            .ui()
+                            .log_line("Too many files at once: send a folder instead.", "err");
+                        return;
+                    }
+                    let paths = paths.clone();
                     let state = state.inner().clone();
                     tauri::async_runtime::spawn(async move { state.send_paths(paths).await });
                 }

@@ -138,10 +138,12 @@ fn hold() -> io::Result<Held> {
 }
 
 /// `systemd-inhibit` holds the lock while `cat` waits on a pipe nobody writes to.
+/// When logind is missing or refuses the lock, it exits at once instead: a
+/// helper that has not exited after [`INHIBIT_SETTLE`] counts as holding it.
 #[cfg(target_os = "linux")]
 fn systemd_inhibit() -> io::Result<std::process::Child> {
     use std::process::{Command, Stdio};
-    Command::new("systemd-inhibit")
+    let mut child = Command::new("systemd-inhibit")
         .args([
             "--what=sleep:idle",
             "--who=darkp2p",
@@ -152,7 +154,30 @@ fn systemd_inhibit() -> io::Result<std::process::Child> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn()?;
+    settle(&mut child, INHIBIT_SETTLE)?;
+    Ok(child)
+}
+
+/// How long `systemd-inhibit` gets to fail before its lock counts as held.
+#[cfg(target_os = "linux")]
+const INHIBIT_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Err if `child` exits within `limit` (it did not take the lock).
+#[cfg(any(target_os = "linux", all(test, unix)))]
+fn settle(child: &mut std::process::Child, limit: std::time::Duration) -> io::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(io::Error::other(format!(
+                "the sleep lock helper exited ({status})"
+            )));
+        }
+        if start.elapsed() >= limit {
+            return Ok(());
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +226,24 @@ mod tests {
         i.set_active(true).unwrap();
         drop(i);
         assert_eq!(held.load(Ordering::SeqCst), 0);
+    }
+
+    /// A helper that exits at once did not take the lock; one still running did.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_exits_holds_no_lock() {
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+        let mut quits = Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
+        assert!(settle(&mut quits, Duration::from_secs(5)).is_err());
+        let mut stays = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(settle(&mut stays, Duration::from_millis(100)).is_ok());
+        let _ = stays.kill();
+        let _ = stays.wait();
     }
 
     #[test]

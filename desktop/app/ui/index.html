@@ -32,6 +32,22 @@
       <div class="note" id="pendingSend" hidden></div>
     </div>
 
+    <div class="box" id="privacyBox">
+      <div class="label">PRIVACY (THE OPEN ROOM, AND THE NEXT ONE):</div>
+      <label class="toggle-row">
+        <input type="checkbox" id="forceWsRelay" />
+        Force WebSocket relay (mask IP from peer • 50 MB free / 500 MB Pro)
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="hideIpToggle" />
+        Hide my IP from peer (TURN relay with Pro, else WebSocket relay • disables direct P2P)
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="torToggle" />
+        Connect through Tor (a Tor proxy on this computer • relay only, no direct P2P)
+      </label>
+    </div>
+
     <section id="room" hidden>
       <div class="status-bar" aria-live="polite">
         <span class="badge" id="modeBadge"></span>
@@ -52,18 +68,6 @@
           <canvas id="qrCanvas" role="img" aria-label="QR code of the share link"></canvas>
           <div class="note">Scan it with the other device's camera. Like the link, it opens the room for whoever scans it: show it only to the person you are sending to.</div>
         </div>
-        <label class="toggle-row">
-          <input type="checkbox" id="forceWsRelay" />
-          Force WebSocket relay (mask IP from peer • 50 MB free / 500 MB Pro)
-        </label>
-        <label class="toggle-row">
-          <input type="checkbox" id="hideIpToggle" />
-          Hide my IP from peer (TURN relay with Pro, else WebSocket relay • disables direct P2P)
-        </label>
-        <label class="toggle-row">
-          <input type="checkbox" id="torToggle" />
-          Connect through Tor (a Tor proxy on this computer • relay only, no direct P2P)
-        </label>
         <div class="row actions">
           <button type="button" id="reconnectBtn" hidden>Reconnect</button>
           <button type="button" id="resumeRelayBtn" hidden>Use the relay</button>

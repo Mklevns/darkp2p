@@ -16,9 +16,9 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::pro::{self, CheckoutResult};
-use crate::session::{self, Command, Network, RoomView};
+use crate::session::{self, Command, Network, RoomView, SessionHandle};
 use crate::settings::Settings;
-use crate::state::{AppState, KeychainStatus, now_ms};
+use crate::state::{AppState, JoinView, KeychainStatus, now_ms};
 
 type St<'a> = State<'a, Arc<AppState>>;
 
@@ -37,7 +37,7 @@ pub struct AppView {
     pub settings: Settings,
     pub download_dir: PathBuf,
     pub room: Option<RoomView>,
-    pub pending_join: Option<String>,
+    pub pending_join: Option<JoinView>,
     pub pending_send: usize,
     pub has_token: bool,
     pub keychain: KeychainStatus,
@@ -68,7 +68,7 @@ pub async fn get_state(state: St<'_>) -> Result<AppView, String> {
         } else {
             None
         },
-        pending_join: inner.pending_join.as_ref().map(|j| j.server().to_owned()),
+        pending_join: inner.join_view(),
         pending_send: inner.pending_send.len(),
         has_token,
         keychain: inner.keychain,
@@ -101,19 +101,26 @@ pub async fn new_room(state: St<'_>) -> Result<(), String> {
     state.enter_room(link).await
 }
 
-/// A pasted link: held until the user answers. Returns the server to ask about.
+/// A pasted link: held until the user answers. Returns what to ask about.
 #[tauri::command]
-pub async fn open_link(state: St<'_>, text: String) -> Result<String, String> {
+pub async fn open_link(state: St<'_>, text: String) -> Result<JoinView, String> {
     let request = deeplink::parse_link(&text).ok_or("That is not a darkp2p room link.")?;
-    let server = request.server().to_owned();
-    state.inner.lock().await.pending_join = Some(request);
-    Ok(server)
+    Ok(state.inner.lock().await.hold_join(request))
 }
 
-/// Yes or no to the waiting join (from a paste or a `darkp2p://` link).
+/// Yes or no to the waiting join (from a paste or a `darkp2p://` link) the
+/// window showed as `id`. An answer to a join another link has replaced
+/// since is refused, and the newer one keeps waiting.
 #[tauri::command]
-pub async fn answer_join(state: St<'_>, accept: bool) -> Result<(), String> {
-    let request = state.inner.lock().await.pending_join.take();
+pub async fn answer_join(state: St<'_>, accept: bool, id: u64) -> Result<(), String> {
+    let request = {
+        let mut inner = state.inner.lock().await;
+        let request = inner.take_join(id);
+        if request.is_none() && inner.pending_join.is_some() {
+            return Err("Another link arrived: answer the question shown now.".into());
+        }
+        request
+    };
     match (accept, request) {
         (true, Some(r)) => state.enter_room(r.into_link()).await,
         _ => Ok(()),
@@ -158,12 +165,20 @@ pub async fn pick_folder(state: St<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// Queues `command` for the room's session, waiting for room in the queue
+/// rather than dropping it (the state lock is not held meanwhile).
 async fn to_session(state: &AppState, command: Command) -> Result<(), String> {
-    match &state.inner.lock().await.session {
-        Some(s) if s.send(command) => Ok(()),
-        Some(_) => Err("Busy: try again.".into()),
-        None => Err("Not in a room.".into()),
-    }
+    let tx = state
+        .inner
+        .lock()
+        .await
+        .session
+        .as_ref()
+        .map(SessionHandle::sender)
+        .ok_or("Not in a room.")?;
+    tx.send(command)
+        .await
+        .map_err(|_| "The room has closed.".to_owned())
 }
 
 #[tauri::command]
@@ -174,6 +189,8 @@ pub async fn cancel_send(state: St<'_>) -> Result<(), String> {
 #[tauri::command]
 pub async fn clear_queue(state: St<'_>) -> Result<(), String> {
     state.inner.lock().await.pending_send.clear();
+    // Queued without dropping: it fails only when there is no session, and
+    // then there is no queue to clear either.
     match to_session(&state, Command::ClearQueue).await {
         Ok(()) | Err(_) => Ok(()),
     }
@@ -205,28 +222,35 @@ pub struct Privacy {
 
 #[tauri::command]
 pub async fn set_privacy(state: St<'_>, privacy: Privacy) -> Result<(), String> {
-    {
+    let (tx, command) = {
         let mut inner = state.inner.lock().await;
         let s = &mut inner.settings;
         s.hide_ip = privacy.hide_ip;
         s.force_relay = privacy.force_relay;
         s.tor = privacy.tor;
         let port = s.socks_port;
-        if let Some(session) = &inner.session {
-            session.send(Command::SetHideIp(privacy.hide_ip));
-            session.send(Command::SetForceRelay(privacy.force_relay));
-            let onion = state
-                .ui()
-                .last_room()
-                .is_some_and(|r| protocol::link::is_onion_origin(&r.server));
-            session.send(Command::SetNetwork(if privacy.tor || onion {
+        let onion = state
+            .ui()
+            .last_room()
+            .is_some_and(|r| protocol::link::is_onion_origin(&r.server));
+        let command = Command::SetPrivacy {
+            hide_ip: privacy.hide_ip,
+            force_relay: privacy.force_relay,
+            network: if privacy.tor || onion {
                 Network::Tor(port.map(|p| std::net::SocketAddr::from(([127, 0, 0, 1], p))))
             } else {
                 Network::Clearnet
-            }));
-        }
-    }
+            },
+        };
+        (inner.session.as_ref().map(SessionHandle::sender), command)
+    };
     state.save_settings().await;
+    // One command, queued without dropping: the open room never keeps
+    // running with a switch the window shows as changed. It fails only when
+    // the session has ended, and the next room starts from the settings.
+    if let Some(tx) = tx {
+        let _ = tx.send(command).await;
+    }
     Ok(())
 }
 
@@ -244,14 +268,13 @@ pub struct SettingsPatch {
 
 #[tauri::command]
 pub async fn update_settings(state: St<'_>, patch: SettingsPatch) -> Result<Settings, String> {
-    let settings = {
+    let (settings, extract) = {
         let mut inner = state.inner.lock().await;
         let mut s = inner.settings.clone();
+        let mut extract = None;
         if let Some(v) = patch.extract {
             s.extract = v;
-            if let Some(session) = &inner.session {
-                session.send(Command::SetExtract(v));
-            }
+            extract = inner.session.as_ref().map(|h| (h.sender(), v));
         }
         if let Some(v) = patch.notify {
             s.notify = v;
@@ -267,9 +290,12 @@ pub async fn update_settings(state: St<'_>, patch: SettingsPatch) -> Result<Sett
                 .ok_or("The server must be an https:// address (or an onion address).")?;
         }
         inner.settings = s.sanitized();
-        inner.settings.clone()
+        (inner.settings.clone(), extract)
     };
     state.save_settings().await;
+    if let Some((tx, v)) = extract {
+        let _ = tx.send(Command::SetExtract(v)).await;
+    }
     Ok(settings)
 }
 
@@ -283,8 +309,16 @@ pub async fn choose_download_dir(state: St<'_>) -> Result<Option<PathBuf>, Strin
         return Ok(None);
     };
     let dir = storage::names::destination(&dir).map_err(|e| format!("Not a usable folder: {e}"))?;
-    state.inner.lock().await.settings.download_dir = Some(dir.clone());
+    let tx = {
+        let mut inner = state.inner.lock().await;
+        inner.settings.download_dir = Some(dir.clone());
+        inner.session.as_ref().map(SessionHandle::sender)
+    };
     state.save_settings().await;
+    // The open room saves its next files there too.
+    if let Some(tx) = tx {
+        let _ = tx.send(Command::SetDir(dir.clone())).await;
+    }
     Ok(Some(dir))
 }
 
@@ -366,10 +400,7 @@ pub struct CheckoutView {
 #[tauri::command]
 pub async fn pro_checkout(state: St<'_>, tier: String) -> Result<CheckoutView, String> {
     let tier = Tier::from_name(&tier).ok_or("Unknown tier.")?;
-    let (server, tor) = {
-        let inner = state.inner.lock().await;
-        (inner.settings.server.clone(), inner.settings.tor)
-    };
+    let server = state.inner.lock().await.settings.server.clone();
     let profile = state.api_profile(&server).await?;
     let result = pro::checkout(&server, &profile, tier, now_ms())
         .await
@@ -386,8 +417,9 @@ pub async fn pro_checkout(state: St<'_>, tier: String) -> Result<CheckoutView, S
     let saved = state
         .start_claim(StoredClaim::started(server.clone(), claim))
         .await;
-    // In Tor mode the invoice is not opened in the clearnet browser.
-    let tor = tor || protocol::link::is_onion_origin(&server);
+    // In Tor mode the invoice is not opened in the clearnet browser. Read
+    // now, not before the checkout: Tor may have been turned on meanwhile.
+    let tor = state.inner.lock().await.settings.tor || protocol::link::is_onion_origin(&server);
     let opened = !tor
         && state
             .handle

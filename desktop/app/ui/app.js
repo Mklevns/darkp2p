@@ -205,19 +205,24 @@
 
   // ---- joining ----
 
-  function askJoin(server) {
-    $('joinText').textContent = 'Join a darkp2p room on ' + server + '?';
+  // The join being asked about: the answer names it, so a link that
+  // arrives meanwhile cannot be joined by a click meant for this one.
+  let joinId = null;
+
+  function askJoin(join) {
+    joinId = join.id;
+    $('joinText').textContent = 'Join a darkp2p room on ' + join.server + '?';
     $('joinBox').hidden = false;
     $('joinYes').focus();
   }
 
   $('joinYes').addEventListener('click', () => {
     $('joinBox').hidden = true;
-    quiet(call('answer_join', { accept: true }));
+    quiet(call('answer_join', { accept: true, id: joinId }));
   });
   $('joinNo').addEventListener('click', () => {
     $('joinBox').hidden = true;
-    quiet(call('answer_join', { accept: false }));
+    quiet(call('answer_join', { accept: false, id: joinId }));
   });
 
   $('newRoomBtn').addEventListener('click', () => quiet(call('new_room')));
@@ -226,9 +231,9 @@
     const text = $('pasteLink').value.trim();
     if (!text) return;
     try {
-      const server = await call('open_link', { text });
+      const join = await call('open_link', { text });
       $('pasteLink').value = '';
-      askJoin(server);
+      askJoin(join);
     } catch {
       /* told in the log */
     }

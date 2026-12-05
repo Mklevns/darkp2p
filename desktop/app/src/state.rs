@@ -39,12 +39,52 @@ pub enum KeychainStatus {
 pub struct Inner {
     pub settings: Settings,
     pub session: Option<SessionHandle>,
-    pub pending_join: Option<JoinRequest>,
+    /// The join waiting for the user's answer, with the number the window
+    /// answers by: a link that arrives meanwhile replaces it, and an answer
+    /// to the one it replaced is refused.
+    pub pending_join: Option<(u64, JoinRequest)>,
+    join_seq: u64,
     pub pending_send: Vec<PathBuf>,
     memory_tokens: BTreeMap<String, String>,
     memory_claim: Option<StoredClaim>,
     pub keychain: KeychainStatus,
     pub claim_note: Option<&'static str>,
+}
+
+/// A join waiting for the user's answer, as the window shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinView {
+    pub id: u64,
+    pub server: String,
+}
+
+impl Inner {
+    /// Holds `request` for the user's answer, replacing any other.
+    pub fn hold_join(&mut self, request: JoinRequest) -> JoinView {
+        self.join_seq += 1;
+        let view = JoinView {
+            id: self.join_seq,
+            server: request.server().to_owned(),
+        };
+        self.pending_join = Some((view.id, request));
+        view
+    }
+
+    pub fn join_view(&self) -> Option<JoinView> {
+        self.pending_join.as_ref().map(|(id, r)| JoinView {
+            id: *id,
+            server: r.server().to_owned(),
+        })
+    }
+
+    /// The waiting join, taken if `id` is the one the window showed.
+    pub fn take_join(&mut self, id: u64) -> Option<JoinRequest> {
+        match &self.pending_join {
+            Some((held, _)) if *held == id => self.pending_join.take().map(|(_, r)| r),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for Inner {
@@ -55,6 +95,16 @@ impl std::fmt::Debug for Inner {
             .field("pending_send", &self.pending_send.len())
             .finish_non_exhaustive()
     }
+}
+
+/// The session's command queue, if its room is on `origin`: a token is only
+/// ever handed to a room on the server it belongs to.
+fn room_on(inner: &Inner, origin: &str) -> Option<tokio::sync::mpsc::Sender<Command>> {
+    inner
+        .session
+        .as_ref()
+        .filter(|s| s.origin() == origin)
+        .map(SessionHandle::sender)
 }
 
 pub struct AppState {
@@ -211,6 +261,7 @@ impl AppState {
                 settings,
                 session: None,
                 pending_join: None,
+                join_seq: 0,
                 pending_send: Vec::new(),
                 memory_tokens: BTreeMap::new(),
                 memory_claim: None,
@@ -277,8 +328,10 @@ impl AppState {
                 .memory_tokens
                 .insert(origin.to_owned(), token.to_owned());
         }
-        if let Some(s) = &inner.session {
-            s.send(Command::SetToken(token.to_owned()));
+        let tx = room_on(&inner, origin);
+        drop(inner);
+        if let Some(tx) = tx {
+            let _ = tx.send(Command::SetToken(token.to_owned())).await;
         }
         saved
     }
@@ -288,8 +341,10 @@ impl AppState {
         let r = self.keychain(move |k| k.clear_token(&o)).await;
         let mut inner = self.inner.lock().await;
         inner.memory_tokens.remove(origin);
-        if let Some(s) = &inner.session {
-            s.send(Command::SetToken(String::new()));
+        let tx = room_on(&inner, origin);
+        drop(inner);
+        if let Some(tx) = tx {
+            let _ = tx.send(Command::SetToken(String::new())).await;
         }
         r
     }
@@ -379,11 +434,12 @@ impl AppState {
     /// Files from the file manager, the picker or a drop.
     pub async fn send_paths(&self, paths: Vec<PathBuf>) {
         let mut inner = self.inner.lock().await;
-        match &inner.session {
-            Some(s) => {
-                if !s.send(Command::Send(paths)) {
-                    self.ui
-                        .log_line("Too many requests at once: try again.", "err");
+        match inner.session.as_ref().map(SessionHandle::sender) {
+            Some(tx) => {
+                drop(inner);
+                // Waits for room in the queue rather than dropping the files.
+                if tx.send(Command::Send(paths)).await.is_err() {
+                    self.ui.log_line("The room has closed.", "err");
                 }
             }
             None => {
@@ -400,9 +456,8 @@ impl AppState {
         match launch {
             Launch::Show => {}
             Launch::Join(request) => {
-                let server = request.server().to_owned();
-                self.inner.lock().await.pending_join = Some(request);
-                let _ = self.handle.emit("join-request", server);
+                let view = self.inner.lock().await.hold_join(request);
+                let _ = self.handle.emit("join-request", view);
             }
             Launch::Send(paths) => self.send_paths(paths).await,
         }
@@ -513,5 +568,43 @@ impl AppState {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAG: &str =
+        "0123456789abcdef0123456789abcdef:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    fn inner() -> Inner {
+        Inner {
+            settings: Settings::default(),
+            session: None,
+            pending_join: None,
+            join_seq: 0,
+            pending_send: Vec::new(),
+            memory_tokens: BTreeMap::new(),
+            memory_claim: None,
+            keychain: KeychainStatus::Unknown,
+            claim_note: None,
+        }
+    }
+
+    /// A click meant for one link never joins the link that replaced it.
+    #[test]
+    fn an_answer_joins_only_the_link_it_was_shown() {
+        let mut i = inner();
+        let a = os_integration::deeplink::parse_link(&format!("https://a.example#{FRAG}")).unwrap();
+        let b = os_integration::deeplink::parse_link(&format!("https://b.example#{FRAG}")).unwrap();
+        let first = i.hold_join(a);
+        let second = i.hold_join(b);
+        assert_ne!(first.id, second.id);
+        assert!(i.take_join(first.id).is_none());
+        assert_eq!(i.join_view().unwrap().server, "https://b.example");
+        let taken = i.take_join(second.id).unwrap();
+        assert_eq!(taken.server(), "https://b.example");
+        assert!(i.pending_join.is_none());
     }
 }

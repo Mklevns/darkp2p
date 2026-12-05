@@ -48,6 +48,11 @@ impl Source {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "file".to_owned());
         let meta = std::fs::metadata(path)?;
+        // A FIFO, socket or device is not opened: opening a FIFO waits for
+        // a writer, and nothing could cancel it.
+        if !meta.is_dir() && !meta.is_file() {
+            return Err(io::Error::other("not a file or folder"));
+        }
         if meta.is_dir() {
             let tar = TarSource::scan(path)?;
             return Ok(Self {
@@ -175,6 +180,21 @@ mod tests {
         let size = s.size() as usize;
         s.read_at(0, size).unwrap();
         assert!(s.sha256().is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A FIFO is refused at once, never opened (which would wait for a writer).
+    #[cfg(unix)]
+    #[test]
+    fn special_files_are_refused_without_opening() {
+        let dir = crate::test_dir();
+        let fifo = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(Source::open(&fifo).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 }
