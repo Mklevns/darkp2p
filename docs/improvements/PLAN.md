@@ -293,6 +293,18 @@ The `PKGBUILD` is published to the AUR and points to the `.deb` or the source ta
 * **Files:** `desktop/Cargo.toml`, `desktop/*/Cargo.toml`, `.github/workflows/desktop.yml`, `test/vectors/README.md`.
 * **Edge cases:** none on the wire yet. The licence check must allow webrtc-rs and Arti (MIT/Apache).
 * **Gate:** CI green on both OSes; the purity gate fails when a `tokio` dependency is added to `protocol` on purpose.
+* **As built:**
+  * **Toolchain:** Rust 1.97.0, edition 2024.
+  * **Crates:** all six are empty, and none has a dependency yet; each later phase adds what it needs. `app` gets Tauri only in D4, so builds before then need no webview libraries. `cli` builds the `darkp2p` binary, which answers `--version` and `--help` only.
+  * **Purity gate:** `desktop/scripts/check-purity.sh`. It reads `cargo tree` (normal and build dependencies) and greps `src/` for `std::{net,fs,process,env,thread}`. Its `--self-test` runs on a copy of the workspace and must refuse a `tokio` dependency and three forms of std import.
+  * **`deny.toml`:**
+    * licences limited to a permissive list; webrtc-rs, Arti, tokio-tungstenite, keyring and zbus were checked against it;
+    * every RustSec advisory fails the check, unmaintained included;
+    * OpenSSL and native-tls are banned;
+    * `deny-multiple-versions` on each crypto crate;
+    * crates.io is the only source.
+  * **CI:** `desktop.yml` runs fmt, clippy and test on Ubuntu and Windows. A `gates` job runs the purity gate, its self-test and `cargo-deny-action` (pinned SHA). It runs on changes under `desktop/` or `test/vectors/`, and weekly for new advisories.
+  * **Dependabot:** now also updates `cargo` in `/desktop`.
 
 ### Phase D1: `protocol` crate at parity
 * **Goal:** a pure core that reproduces the page byte for byte.

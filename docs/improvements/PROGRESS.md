@@ -400,3 +400,41 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - New test in `hardening.test.mjs`: unfinished headers get `408` after 15–25 s on both listeners. It fails on the old code.
 - **Copilot: `:latest` race.** Checking and then moving `:latest` within each release run was not atomic, so an older run could pass the check and move it after a newer one had. Moving `:latest` is now a separate `latest` job, serialized with `concurrency: release-latest`. It promotes the newest `vX.Y.Z` tag whose image exists, not the release that started it. A run GitHub drops from the queue, or one that runs last, therefore still leaves `:latest` on the newest published version, and version releases are never dropped.
 
+## Phase D0: Desktop scaffolding and shared vectors (Track D)
+
+- **Start gate:** `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+- **Workspace** (`desktop/`):
+  - `Cargo.toml` with the six crates (`protocol`, `transport`, `storage`, `os-integration`, `app`, `cli`), all `publish = false`, MIT.
+  - Workspace lints forbid `unsafe` and deny `todo!`, `unimplemented!` and `dbg!`.
+  - `rust-toolchain.toml` pins 1.97.0 with rustfmt and clippy. `Cargo.lock` is committed.
+  - The crates have no dependencies yet. `cli` builds `darkp2p`, which answers `--version` and `--help` and exits 2 with usage otherwise; 3 integration tests.
+- **Purity gate** (`desktop/scripts/check-purity.sh`):
+  - It refuses I/O, runtime, network, TLS, OS-randomness, file and OS-integration crates in `protocol`'s normal and build dependency tree, and `std::net`, `std::fs`, `std::process`, `std::env` or `std::thread` in `protocol/src` (comment lines are skipped).
+  - `--self-test` works on a copy. It requires exit status 1 (a finding), not 2 (cargo could not read the workspace), for a `tokio` dependency and for three std-import forms.
+  - Two bugs in my first draft, caught by the self-test:
+    - the tokio line was appended under `[lints]`, so cargo failed and the test passed for the wrong reason;
+    - the doc comment that names `std::net` tripped the source check.
+- **`deny.toml`:**
+  - Permissive licences only. A scratch copy with webrtc, arti-client (onion-service-client), tokio-tungstenite (rustls), tokio-socks, keyring, zbus, tar, fs4 and tempfile added gave `licenses ok`.
+  - All advisories fatal; OpenSSL and native-tls banned; one version of each crypto crate; crates.io only.
+  - Checked on a scratch copy: a second `sha2` version and `openssl` each fail the check.
+- **CI:** `.github/workflows/desktop.yml`:
+  - Jobs:
+    - fmt, clippy (`-D warnings`) and test (`--locked`) on `ubuntu-latest` and `windows-latest`;
+    - `gates` on Ubuntu: purity gate, its self-test, and `cargo-deny-action` v2.1.5 pinned by SHA.
+  - Runs on changes to `desktop/**`, `test/vectors/**` or the workflow itself, and weekly.
+  - Read-only permissions, `persist-credentials: false`.
+- **Dependabot:** `cargo` in `/desktop`, weekly.
+- **Docs:**
+  - `test/vectors/README.md` documents every group and field of `v3.json` and `android-v3.json`, with a wire summary (frame, AAD, keys, safety number), for a third implementation. Each claim about the data was checked against the files. Three were wrong in the first draft and were fixed:
+    - type-byte flips also give `legacy` and `auth`;
+    - `parseMeta` already sanitizes names and defaults `mime`;
+    - the page uses `candidateExposesIp` for its IP badge, not to filter.
+  - `desktop/README.md` covers the crates, the commands and the gates.
+  - PLAN D0 "As built".
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 3/3 PASS, purity gate and self-test PASS, `cargo deny check` (0.22.3) PASS.
+  - `android/` was not touched.
+- **NOT VERIFIED HERE:** the Windows leg of the CI job. This sandbox is Linux, so the pull request's CI run is the first Windows build.
+

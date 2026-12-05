@@ -1,0 +1,13 @@
+[package]
+name = "protocol"
+description = "Pure darkp2p/v3 core: frames, control messages, links, keys, safety number and the room state machine. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

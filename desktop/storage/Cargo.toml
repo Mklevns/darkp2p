@@ -1,0 +1,13 @@
+[package]
+name = "storage"
+description = "Streaming receive to .part files, file hashing, free-space checks, safe names and tar."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

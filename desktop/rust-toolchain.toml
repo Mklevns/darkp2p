@@ -1,0 +1,5 @@
+# The one toolchain for local builds and CI: rustup installs it on first use.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

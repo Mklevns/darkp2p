@@ -1,0 +1,88 @@
+name: Desktop
+
+# Track D: the Rust workspace in desktop/ (docs/improvements/PLAN.md, Phase D0).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "test/vectors/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "test/vectors/**"
+      - ".github/workflows/desktop.yml"
+  # New RustSec advisories land without a code change.
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Installs the toolchain pinned in desktop/rust-toolchain.toml.
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+          cargo --version
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  gates:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      # protocol has no I/O crates and no std::net/fs/process/env/thread.
+      - name: Purity gate on protocol
+        run: scripts/check-purity.sh
+
+      # The gate must refuse a tokio dependency and std I/O imports.
+      - name: Purity gate self-test
+        run: scripts/check-purity.sh --self-test
+
+      # Licences, RustSec advisories, banned and duplicated crypto crates, sources.
+      - name: cargo deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: desktop/Cargo.toml
+          command: check

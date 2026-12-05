@@ -34,3 +34,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+
+  # The desktop client's Rust workspace (Track D). The toolchain itself is
+  # pinned in desktop/rust-toolchain.toml and moved by hand.
+  - package-ecosystem: cargo
+    directory: /desktop
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
