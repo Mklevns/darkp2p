@@ -18,7 +18,7 @@ use std::time::Duration;
 use protocol::link::RoomLink;
 use protocol::room::{Hidden, LocalPolicy, Notice, RoomInput, RoomState, Transport};
 use protocol::sas::SafetyNumber;
-use transport::{NetworkProfile, Room, RoomOptions, RoomUpdate, RtcSupport};
+use transport::{NetworkProfile, Offered, Room, RoomOptions, RoomUpdate, RtcSupport};
 
 use files::CliIo;
 use storage::source::Source;
@@ -354,15 +354,19 @@ struct Outbox {
     files: Vec<PathBuf>,
     next: usize,
     in_flight: bool,
+    /// The I/O state holds item `next`, opened, for an offer the room has not
+    /// taken yet (it stopped being ready while the item was listed).
+    prepared: bool,
 }
 
 impl Outbox {
-    /// The file on its way did not arrive: it goes again next.
+    /// The file on its way did not arrive: it goes again next, opened afresh.
     fn requeue(&mut self) {
         if self.in_flight {
             self.in_flight = false;
             self.next -= 1;
         }
+        self.prepared = false;
     }
 }
 
@@ -403,6 +407,7 @@ async fn run(command: Command, options: Options) -> Result<(), String> {
             files: options.paths.clone(),
             next: 0,
             in_flight: false,
+            prepared: false,
         },
         saved: 0,
         wanted: options.count.unwrap_or(1),
@@ -649,44 +654,46 @@ async fn drive(
                     && !outbox.in_flight
                     && outbox.next < outbox.files.len()
                 {
-                    let path = outbox.files[outbox.next].clone();
-                    // Listing a large folder takes a while: off the async threads.
-                    let opened = tokio::task::spawn_blocking(move || Source::open(&path))
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.map_err(|e| e.to_string()));
-                    let source = match opened {
-                        Ok(s) => s,
-                        Err(e) => {
-                            return done(Err(format!(
-                                "item {} cannot be sent: {e}",
-                                outbox.next + 1
-                            )));
+                    if !outbox.prepared {
+                        let path = outbox.files[outbox.next].clone();
+                        // Listing a large folder takes a while: off the async threads.
+                        let opened = tokio::task::spawn_blocking(move || Source::open(&path))
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r.map_err(|e| e.to_string()));
+                        let source = match opened {
+                            Ok(s) => s,
+                            Err(e) => {
+                                return done(Err(format!(
+                                    "item {} cannot be sent: {e}",
+                                    outbox.next + 1
+                                )));
+                            }
+                        };
+                        if source.skipped() > 0 {
+                            eprintln!(
+                                "darkp2p: {} links or special files left out of a folder",
+                                source.skipped()
+                            );
                         }
+                        match io.lock() {
+                            Ok(mut io) => io.set_outgoing(source),
+                            Err(_) => return done(Err("I/O state lost".to_owned())),
+                        }
+                        outbox.prepared = true;
+                    }
+                    let offer = io.lock().ok().and_then(|io| io.outgoing_offer());
+                    let Some((name, size, mime)) = offer else {
+                        return done(Err("I/O state lost".to_owned()));
                     };
-                    if source.skipped() > 0 {
-                        eprintln!(
-                            "darkp2p: {} links or special files left out of a folder",
-                            source.skipped()
-                        );
+                    // Not taken (the room stopped being ready while the item was
+                    // listed): it stays prepared and is offered at the next ready
+                    // snapshot. A refusal comes with a notice, which ends the run.
+                    if room.offer(Hidden(name), size, mime).await == Offered::Taken {
+                        outbox.prepared = false;
+                        outbox.next += 1;
+                        outbox.in_flight = true;
                     }
-                    let (name, size, mime) = (
-                        source.name().to_owned(),
-                        source.size(),
-                        source.mime().to_owned(),
-                    );
-                    match io.lock() {
-                        Ok(mut io) => io.set_outgoing(source),
-                        Err(_) => return done(Err("I/O state lost".to_owned())),
-                    }
-                    outbox.next += 1;
-                    outbox.in_flight = true;
-                    room.post(RoomInput::SendFile {
-                        name: Hidden(name),
-                        size,
-                        mime,
-                    })
-                    .await;
                 }
             }
         }
@@ -782,9 +789,14 @@ mod tests {
             files: vec![PathBuf::from("a"), PathBuf::from("b")],
             next: 1,
             in_flight: true,
+            prepared: false,
         };
         outbox.requeue();
         assert_eq!((outbox.next, outbox.in_flight), (0, false));
+        // An item prepared for an offer the room did not take is opened afresh.
+        outbox.prepared = true;
+        outbox.requeue();
+        assert!(!outbox.prepared);
         outbox.requeue(); // nothing on its way: no change
         assert_eq!(outbox.next, 0);
     }

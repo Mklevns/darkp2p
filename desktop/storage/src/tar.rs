@@ -156,6 +156,38 @@ fn ustar_header(name: &str, flag: u8, size: u64) -> [u8; BLOCK as usize] {
     h
 }
 
+/// The names a folder's children get in the archive, in order. A `\\` is a
+/// separator to Windows and to the receiver, so it is never inside a name
+/// (where it could also form `..`): it becomes `_`. A name that changes that
+/// way (or that is not valid UTF-8) could then equal a sibling's, and two
+/// entries with one path would overwrite or merge on extraction: names that
+/// need no change keep them, and a changed one takes the first free
+/// `name (2)`, `name (3)`...
+fn archive_names(children: &[fs::DirEntry]) -> io::Result<Vec<String>> {
+    let raw: Vec<_> = children.iter().map(fs::DirEntry::file_name).collect();
+    let mut used = std::collections::HashSet::with_capacity(raw.len());
+    for name in &raw {
+        if let Some(n) = name.to_str().filter(|n| !n.contains('\\')) {
+            used.insert(n.to_owned());
+        }
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for name in &raw {
+        match name.to_str().filter(|n| !n.contains('\\')) {
+            Some(n) => out.push(n.to_owned()),
+            None => {
+                let wanted = name.to_string_lossy().replace('\\', "_");
+                let free = crate::names::candidates(&wanted)
+                    .find(|c| !used.contains(c))
+                    .ok_or_else(|| io::Error::other("too many names alike in a folder"))?;
+                used.insert(free.clone());
+                out.push(free);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A folder as a tar archive, read at any offset while it is sent.
 pub struct TarSource {
     entries: Vec<Entry>,
@@ -181,9 +213,11 @@ impl TarSource {
     /// Lists `root` (not following links) and lays the archive out. Fails past
     /// [`MAX_ENTRIES`], [`MAX_DEPTH`] or [`MAX_PATH_BYTES`].
     pub fn scan(root: &Path) -> io::Result<Self> {
+        // Cleaned as a receiver cleans a name: a top folder called `..\\x` or
+        // `C:x` must not read as a parent or a drive in the archive.
         let top = root
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
+            .map(|n| crate::names::safe_component(&n.to_string_lossy()))
             .unwrap_or_else(|| "folder".to_owned());
         let mut entries = Vec::new();
         let mut skipped = 0;
@@ -208,12 +242,10 @@ impl TarSource {
                 children.push(child?);
             }
             children.sort_by_key(|e| e.file_name());
+            let parts = archive_names(&children)?;
             let mut dirs = Vec::new();
-            for child in children {
+            for (child, part) in children.into_iter().zip(parts) {
                 let meta = fs::symlink_metadata(child.path())?;
-                // A `\` is a separator to Windows and to the receiver: never
-                // inside a name in the archive (where it could also form `..`).
-                let part = child.file_name().to_string_lossy().replace('\\', "_");
                 let name = format!("{prefix}{part}");
                 if meta.is_dir() {
                     if depth + 1 > MAX_DEPTH {
@@ -1010,6 +1042,58 @@ mod tests {
         let names: Vec<_> = tree(&got.path).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, [".._x"]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A name changed for the archive never takes a sibling's name: both
+    /// files arrive, and the one that needed no change keeps its name.
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_name_does_not_take_a_siblings() {
+        let dir = crate::test_dir();
+        let root = dir.join("top");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a\\b.txt"), b"1").unwrap();
+        fs::write(root.join("a_b.txt"), b"2").unwrap();
+        let mut src = TarSource::scan(&root).unwrap();
+        let archive = dir.join("t.tar");
+        fs::write(&archive, whole(&mut src)).unwrap();
+        let out = dir.join("out");
+        fs::create_dir(&out).unwrap();
+        let got = extract(&archive, &out).unwrap();
+        assert_eq!(
+            tree(&got.path),
+            [
+                ("a_b (2).txt".to_owned(), Some(b"1".to_vec())),
+                ("a_b.txt".to_owned(), Some(b"2".to_vec()))
+            ]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The top folder's own name is cleaned too: it cannot read as a parent
+    /// or a drive, and the archive extracts.
+    #[cfg(unix)]
+    #[test]
+    fn the_top_name_cannot_read_as_a_path() {
+        for top in ["..\\album", "C:album"] {
+            let dir = crate::test_dir();
+            let root = dir.join(top);
+            fs::create_dir(&root).unwrap();
+            fs::write(root.join("x"), b"1").unwrap();
+            let mut src = TarSource::scan(&root).unwrap();
+            let archive = dir.join("t.tar");
+            fs::write(&archive, whole(&mut src)).unwrap();
+            let out = dir.join("out");
+            fs::create_dir(&out).unwrap();
+            let got = extract(&archive, &out).unwrap();
+            assert_eq!(got.path.parent(), Some(out.as_path()), "{top}");
+            assert_eq!(
+                tree(&got.path),
+                [("x".to_owned(), Some(b"1".to_vec()))],
+                "{top}"
+            );
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// A listed file swapped for a link to a file outside the folder is not read.

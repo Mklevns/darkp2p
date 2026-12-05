@@ -45,6 +45,13 @@ impl CliIo {
         self.outgoing = Some(source);
     }
 
+    /// The name, size and type to offer the outgoing file under.
+    pub fn outgoing_offer(&self) -> Option<(String, u64, String)> {
+        self.outgoing
+            .as_ref()
+            .map(|s| (s.name().to_owned(), s.size(), s.mime().to_owned()))
+    }
+
     /// The SHA-256 of the file just sent, once all of it was read.
     pub fn outgoing_sha256(&self) -> Option<String> {
         self.outgoing.as_ref().and_then(Source::sha256)

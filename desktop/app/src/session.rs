@@ -16,7 +16,7 @@ use protocol::room::{Hidden, LocalPolicy, Notice, RoomInput, RoomState};
 use serde::Serialize;
 use storage::source::Source;
 use tokio::sync::mpsc;
-use transport::{ChatEvent, NetworkProfile, Room, RoomOptions, RoomUpdate, RtcSupport};
+use transport::{ChatEvent, NetworkProfile, Offered, Room, RoomOptions, RoomUpdate, RtcSupport};
 
 use crate::io::AppIo;
 use crate::speed::{self, RateMeter};
@@ -731,13 +731,14 @@ async fn offer_next(s: &mut Session, room: &Room) {
             Ok(mut io) => io.set_outgoing(source),
             Err(_) => return,
         }
-        s.outbox.in_flight = Some(path);
-        room.post(RoomInput::SendFile {
-            name: Hidden(name),
-            size,
-            mime,
-        })
-        .await;
+        match room.offer(Hidden(name), size, mime).await {
+            Offered::Taken => s.outbox.in_flight = Some(path),
+            // The room stopped being ready while the item was listed: it goes
+            // back to the front and is offered at the next ready snapshot.
+            Offered::NotReady => s.outbox.queue.push_front(path),
+            // Too large, or does not fit the relay: the notice says so.
+            Offered::Refused => {}
+        }
         return;
     }
 }

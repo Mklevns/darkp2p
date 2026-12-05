@@ -12,6 +12,7 @@ pub mod webrtc;
 
 pub use endpoint::{NetworkProfile, ServerEndpoint};
 pub use runner::{
-    ChatEvent, Room, RoomOptions, RoomSnapshot, RoomUpdate, SharedIo, StartError, TransferIo,
+    ChatEvent, Offered, Room, RoomOptions, RoomSnapshot, RoomUpdate, SharedIo, StartError,
+    TransferIo,
 };
 pub use webrtc::RtcSupport;

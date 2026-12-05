@@ -8,8 +8,6 @@ use sha2::{Digest, Sha256};
 pub struct StreamHash {
     hasher: Sha256,
     next: u64,
-    /// A read skipped ahead: the bytes in between were never hashed.
-    broken: bool,
 }
 
 // The state is derived from file content: show only how far it got.
@@ -25,13 +23,13 @@ impl StreamHash {
     }
 
     /// Bytes read at `offset`. A read of bytes already hashed (a retry) adds
-    /// only what is new; a read past a gap ends the hash.
+    /// only what is new; a read past the hashed prefix is not hashed and
+    /// changes nothing. A stray read (one left from an interrupted attempt,
+    /// reaching the retry's source) cannot spoil the hash: the retry's reads
+    /// from offset 0 still extend it, and it is whole only once every byte
+    /// up to the size was hashed in order.
     pub fn update_at(&mut self, offset: u64, bytes: &[u8]) {
-        if self.broken {
-            return;
-        }
         if offset > self.next {
-            self.broken = true;
             return;
         }
         let already = (self.next - offset) as usize;
@@ -56,7 +54,7 @@ impl StreamHash {
 
     /// The digest in lowercase hex, if every byte up to `size` was hashed.
     pub fn finish(&self, size: u64) -> Option<String> {
-        (!self.broken && self.next == size).then(|| to_hex(&self.hasher.clone().finalize()))
+        (self.next == size).then(|| to_hex(&self.hasher.clone().finalize()))
     }
 }
 
@@ -87,15 +85,23 @@ mod tests {
     }
 
     #[test]
-    fn retries_overlap_and_gaps_break() {
+    fn retries_overlap_and_gaps_are_not_hashed() {
         let mut h = StreamHash::new();
         h.update_at(0, b"ab");
         h.update_at(0, b"ab"); // the same chunk read again
         h.update_at(1, b"bc"); // overlapping
         assert_eq!(h.finish(3).as_deref(), Some(ABC));
+        // A read past the prefix is ignored, and the in-order reads after it
+        // still make the whole digest.
         let mut gap = StreamHash::new();
         gap.update_at(1, b"bc");
-        gap.update_at(0, b"abc");
         assert_eq!(gap.finish(3), None);
+        gap.update_at(0, b"abc");
+        assert_eq!(gap.finish(3).as_deref(), Some(ABC));
+        // A read that skips ahead leaves the hash short: no digest.
+        let mut short = StreamHash::new();
+        short.update_at(0, b"a");
+        short.update_at(2, b"c");
+        assert_eq!(short.finish(3), None);
     }
 }
