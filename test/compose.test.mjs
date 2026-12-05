@@ -117,7 +117,10 @@ test('every service: no-new-privileges; bounded local logs except coturn', { ski
   assert.deepEqual(caddy.cap_drop, ['ALL']);
   assert.deepEqual(caddy.cap_add, ['NET_BIND_SERVICE']);
   assert.match(caddy.image, /^caddy:2\.\d+\.\d+-alpine@sha256:[a-f0-9]{64}$/);
-  assert.match(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'), /^FROM node:22\.\d+\.\d+-alpine3\.\d+@sha256:[a-f0-9]{64}$/m);
+});
+
+test('app image is pinned to an exact Node 26 Alpine tag and digest', () => {
+  assert.match(readFileSync(join(ROOT, 'Dockerfile'), 'utf8'), /^FROM node:26\.\d+\.\d+-alpine3\.\d+@sha256:[a-f0-9]{64}$/m);
 });
 
 test('tor and coturn: capabilities dropped, memory and pids limited', { skip }, () => {
