@@ -4,5 +4,9 @@ DataDirectory /var/lib/tor
 
 HiddenServiceDir /var/lib/tor/hidden_service/
 HiddenServicePort 80 darkp2p:3001
+# Prefix each connection with a PROXY protocol v1 line naming its circuit, so
+# darkp2p can limit each circuit on its own (ONION_PROXY_PROTOCOL=1 in
+# docker-compose.yml; the two must change together).
+HiddenServiceExportCircuitID haproxy
 HiddenServiceMaxStreams 256
 HiddenServiceMaxStreamsCloseCircuit 1

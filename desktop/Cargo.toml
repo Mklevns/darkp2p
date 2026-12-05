@@ -1,0 +1,28 @@
+# darkp2p desktop client (Track D in docs/improvements/PLAN.md).
+#
+# Every crate is internal (publish = false). Dependencies are added by the
+# phase that needs them; D0 is the empty skeleton, its CI job and its gates.
+[workspace]
+resolver = "3"
+members = ["protocol", "transport", "storage", "os-integration", "app", "cli"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

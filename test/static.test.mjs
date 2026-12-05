@@ -215,6 +215,19 @@ test('the page can be installed: a manifest with its icons, and no service worke
   assert.deepEqual(manifest.icons.filter((i) => i.type === 'image/png').map((i) => i.sizes), ['192x192', '512x512']);
 });
 
+test('every response denies the powerful features the site never uses, and keeps the wake lock', async () => {
+  for (const path of ['/', '/security', '/favicon.svg', '/nope', '/health']) {
+    const res = await get(path);
+    await res.arrayBuffer();
+    const policy = res.headers.get('permissions-policy') || '';
+    const denied = new Set(policy.split(',').map((p) => p.trim()).filter((p) => p.endsWith('=()')).map((p) => p.slice(0, -3)));
+    for (const feature of ['camera', 'microphone', 'geolocation', 'payment', 'usb', 'serial', 'hid', 'display-capture', 'browsing-topics', 'interest-cohort']) {
+      assert.ok(denied.has(feature), `${path}: ${feature} not denied in "${policy}"`);
+    }
+    assert.ok(!policy.includes('screen-wake-lock'), `${path}: the page holds a wake lock during transfers`);
+  }
+});
+
 test('robots.txt allows the site and disallows the API, webhook and health paths', async () => {
   const res = await get('/robots.txt');
   assert.equal(res.status, 200);

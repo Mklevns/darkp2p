@@ -1,7 +1,8 @@
 // Baseline behaviour of the current server. Must stay green on unmodified code.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { pageScriptHash } from '../scripts/page-hash.mjs';
 import { connect } from 'node:net';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -11,6 +12,7 @@ import {
   startServer,
   STATS_LINE_RE,
   TEST_PRO_TOKEN_SECRET,
+  mintTestToken,
   finishedIpn,
   postIpn,
 } from './helpers/server.mjs';
@@ -37,10 +39,7 @@ after(async () => {
 const base = () => `http://127.0.0.1:${srv.port}`;
 const roomId = () => remember(randomBytes(16).toString('hex'));
 
-function mintToken(exp, secret = TEST_PRO_TOKEN_SECRET) {
-  const e = String(exp);
-  return `${e}.${createHmac('sha256', secret).update(e).digest('hex')}`;
-}
+const mintToken = (exp, secret = TEST_PRO_TOKEN_SECRET) => mintTestToken(exp, secret);
 
 // Opens a WS with a message queue, so nothing sent before a waiter attaches is lost.
 async function openClient(port, origin = 'https://test.local') {
@@ -86,10 +85,11 @@ async function pair(port, tokens = []) {
   return { room, a, b, ra, rb };
 }
 
-test('GET /health returns ok', async () => {
+test('GET /health returns ok, then coarse load levels only', async () => {
   const res = await fetch(`${base()}/health`);
   assert.equal(res.status, 200);
-  assert.equal(await res.text(), 'ok');
+  // The first line is what the container healthcheck greps for ("^ok$").
+  assert.equal(await res.text(), 'ok\nconnections: low\nrelay: low\n');
 });
 
 test('HEAD / returns 200 with no body', async () => {
@@ -100,13 +100,12 @@ test('HEAD / returns 200 with no body', async () => {
 
 test('CSP on / contains the sha256 of the inline script', async () => {
   const html = readFileSync(join(ROOT, 'public', 'index.html'), 'utf8');
-  const m = /<script>([\s\S]*?)<\/script\s*>/i.exec(html);
-  assert.ok(m, 'index.html has a plain inline <script>');
-  const hash = createHash('sha256').update(m[1].replace(/\r\n?/g, '\n'), 'utf8').digest('base64');
+  // The same hash scripts/page-hash.mjs prints for the release notes.
+  const hash = pageScriptHash(html);
   const res = await fetch(`${base()}/`);
   await res.arrayBuffer();
   const csp = res.headers.get('content-security-policy');
-  assert.ok(csp && csp.includes(`'sha256-${hash}'`), `CSP missing script hash: ${csp}`);
+  assert.ok(csp && csp.includes(`'${hash}'`), `CSP missing script hash: ${csp}`);
 });
 
 test('raw "GET //[ HTTP/1.1" gets 400 and the server survives', async () => {
@@ -123,7 +122,7 @@ test('raw "GET //[ HTTP/1.1" gets 400 and the server survives', async () => {
   assert.match(reply, /^HTTP\/1\.1 400 /);
   assert.ok(srv.isAlive(), 'server process exited');
   const res = await fetch(`${base()}/health`);
-  assert.equal(await res.text(), 'ok');
+  assert.match(await res.text(), /^ok\n/);
 });
 
 test('WS upgrade from a foreign Origin gets 403', async () => {
@@ -238,11 +237,9 @@ test('finished pro-1d IPN can be claimed for a 1-day token anchored at settlemen
   const body = await claim.json();
   assert.equal(body.ready, true);
   assert.equal(typeof body.token, 'string');
-  remember(body.token, body.token.split('.')[1]);
+  remember(body.token, body.token.split('.')[3]);
 
-  const exp = settledS + 86400;
-  const sig = createHmac('sha256', TEST_PRO_TOKEN_SECRET).update(String(exp)).digest('hex');
-  assert.equal(body.token, `${exp}.${sig}`);
+  assert.equal(body.token, mintTestToken(settledS + 86400));
 });
 
 test('log hygiene: no addresses, room IDs, payment/invoice/order IDs or tokens in logs', async () => {

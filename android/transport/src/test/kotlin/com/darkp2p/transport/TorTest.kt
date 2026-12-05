@@ -155,7 +155,8 @@ class TorTest {
                 val client = HttpClients.create(NetworkProfile.Tor(proxy.address))
                 client.newCall(Request.Builder().url("http://some-clearnet-site.example:${web.port}/health").build()).execute().use { response ->
                     assertEquals(200, response.code)
-                    assertEquals("ok", response.body.string())
+                    // /health: "ok", then the coarse load levels (server Phase 5.F).
+                    assertEquals("ok", response.body.string().lineSequence().first())
                 }
                 val r = proxy.requests.single()
                 assertEquals(3, r.addressType)

@@ -1,0 +1,85 @@
+# cargo deny check: licences, advisories, banned and duplicated crates, sources.
+# Runs in .github/workflows/desktop.yml for both release targets.
+
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+all-features = true
+
+[advisories]
+# Every advisory in the RustSec database fails the check, unmaintained and
+# unsound crates included. An exception needs an entry here with a reason.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only. webrtc-rs and Arti are MIT/Apache-2.0, as is most of
+# the RustSec-audited ecosystem. MPL-2.0 is file-level copyleft and is allowed
+# for unmodified dependencies; no GPL, LGPL or AGPL.
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "CC0-1.0",
+  "Unicode-3.0",
+  "Unlicense",
+  "CDLA-Permissive-2.0",
+  "MPL-2.0",
+]
+confidence-threshold = 0.9
+# The list is written for the crates later phases add; unused entries are fine.
+unused-allowed-license = "allow"
+
+# The workspace's own crates are publish = false and MIT (see LICENSE).
+[licenses.private]
+ignore = true
+
+[bans]
+# Duplicates of ordinary crates are reported, not fatal: they cost build time,
+# not safety. Crypto crates are the exception below.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # rustls everywhere (tokio-tungstenite, webrtc-rs): no second TLS stack.
+  { crate = "openssl", reason = "the desktop client uses rustls only" },
+  { crate = "openssl-sys", reason = "the desktop client uses rustls only" },
+  { crate = "native-tls", reason = "the desktop client uses rustls only" },
+
+  # One version of each crypto crate in the build: two versions of an AEAD,
+  # hash or curve mean two copies to audit and patch.
+  { crate = "aes", deny-multiple-versions = true },
+  { crate = "aes-gcm", deny-multiple-versions = true },
+  { crate = "aead", deny-multiple-versions = true },
+  { crate = "ghash", deny-multiple-versions = true },
+  { crate = "polyval", deny-multiple-versions = true },
+  { crate = "ctr", deny-multiple-versions = true },
+  { crate = "cipher", deny-multiple-versions = true },
+  { crate = "hkdf", deny-multiple-versions = true },
+  { crate = "hmac", deny-multiple-versions = true },
+  { crate = "sha2", deny-multiple-versions = true },
+  { crate = "sha1", deny-multiple-versions = true },
+  { crate = "sha3", deny-multiple-versions = true },
+  { crate = "digest", deny-multiple-versions = true },
+  { crate = "chacha20poly1305", deny-multiple-versions = true },
+  { crate = "curve25519-dalek", deny-multiple-versions = true },
+  { crate = "ed25519-dalek", deny-multiple-versions = true },
+  { crate = "x25519-dalek", deny-multiple-versions = true },
+  { crate = "p256", deny-multiple-versions = true },
+  { crate = "p384", deny-multiple-versions = true },
+  { crate = "ring", deny-multiple-versions = true },
+  { crate = "rustls", deny-multiple-versions = true },
+  { crate = "zeroize", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

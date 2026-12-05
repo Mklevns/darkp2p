@@ -262,3 +262,179 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
   - Its new driver command was exercised here instead: a Node page and a Chromium page chatted both ways through `peer.mjs`, with receipts and no errors.
 - **Open questions:**
   1. The 1 MB read block and 8-frame lead were chosen, not tuned. Measuring them in Chromium and Firefox on a real link would show whether larger blocks help.
+
+### Phase 5: Server hardening, second pass (2026-12-04)
+- **Tasks:** 5.A–5.F and 5.I, with the defaults for 5.H–5.J. For 5.G the user left the old tokens to our discretion, since none were sold: only `v2.` tokens are accepted.
+- **Files changed:**
+  - `server.js`, `docker-compose.yml` (`ONION_PROXY_PROTOCOL=1`, `stop_grace_period: 30s`), `tor/torrc` (`HiddenServiceExportCircuitID haproxy`), `.env.example`.
+  - `README.md`: settings, health and metrics, payments, token format and rotation, upgrade steps 8–10. `docs/improvements/PLAN.md` (decisions), `docs/android/TECHNICAL_DESIGN.md` (the join token shape).
+  - Android: `RoomTexts.kt` (token shape and expiry), `AppLogicTest`; `VaultTest`, `ClaimsTest` and `ServerApiTest` fixtures moved to the v2 shape.
+  - Tests:
+    - `test/helpers/server.mjs`: `mintTestToken`, and `DRAIN_MS=0` by default. `test/interop/peer.mjs` gets the same.
+    - New `test/helpers/ws.mjs`.
+    - New `test/tokens.test.mjs` and `test/hardening.test.mjs`.
+    - `baseline`, `claim`, `relay`, `static` and `compose` updated.
+- **Start gate:** `npm run check` PASS, `npm test` 250/250 PASS, `npm run check:compose` PASS.
+- **5.G tokens:**
+  - The format is `v2.<key ID>.<expiry>.<signature>`. The key ID is the first 8 hex of HMAC(secret, `darkp2p/pro-token/key-id`); the signature is HMAC-SHA256 over `v2.<key ID>.<expiry>`.
+  - `PRO_TOKEN_SECRET_PREVIOUS` keeps the previous secret's tokens valid while the current secret mints new ones.
+  - The first format is refused, and the README upgrade step says how a self-hoster replaces any tokens they issued.
+  - No revocation list and no per-token room limit (not in the default).
+  - The Android app's shape check and expiry parser follow the new format.
+- **5.A webhook:**
+  - A per-client limit of 120 per minute (onion clients together 120) is checked before the body is read, so a refused client costs no parse and no HMAC. The answer is 429 with `Retry-After`, which NOWPayments retries.
+  - IPN JSON nested deeper than 32 levels gets 400. The check is iterative.
+  - The old recursive sort threw `RangeError` from a depth of 5,000 (checked); the test sends depths of 33, 10,000 and 30,000.
+  - The claim, checkout and webhook limiters now share one fixed-window helper.
+- **5.B relay fairness:**
+  - A client bucket (IPv4 address or IPv6 /64) holds at most `MAX_RELAY_ROOMS_PER_CLIENT` (3) relay rooms. More get the existing `relay-busy`, which both clients already retry.
+  - Free-room relay bytes are also charged to the sender's bucket over a rolling window (`RELAY_CLIENT_FREE_MB`, default 4 × the room cap = 200 MB, over `RELAY_CLIENT_WINDOW_HOURS` 24, in hourly slots, at most 20,000 buckets).
+  - `ready`'s `wsRelayRemaining` is the smaller of the room's and the peers' remaining budget, so clients plan with the real figure and no client change is needed.
+  - Pro rooms and onion clients are exempt.
+- **5.C:** a checkout over the onion listener sets `success_url`/`cancel_url` to `http://<ONION_HOST>/`. The IPN URL stays clearnet.
+- **5.D:** `Permissions-Policy` now also denies `payment`, `usb`, `serial`, `hid`, `display-capture`, `browsing-topics` and `interest-cohort`.
+  - `bluetooth` is left out: Chromium logs "Unrecognized feature: 'bluetooth'" for it, checked in headless Chromium.
+  - `screen-wake-lock` stays allowed, because the page uses it.
+- **5.E drain:**
+  - On SIGTERM the listeners stop accepting. Each room is closed at a random moment within `DRAIN_MS` (10 s), both peers together, with `1012 Server restarting`. Whatever is left is cut off 5 s later.
+  - Compose's `stop_grace_period` is now 30 s.
+  - The page and the app reconnect on any close with their jittered back-off, so no client change is needed.
+- **5.F health and metrics:**
+  - `/health` keeps `ok` as its first line, for the container healthcheck, then `connections:` and `relay:` as `low`/`high`/`full`. The levels are coarse on purpose: exact counts on a public, quiet server would show when one person connects.
+  - Exact aggregate counters (Prometheus text) are on `127.0.0.1:METRICS_PORT/metrics` only. It is off by default.
+- **5.I onion circuits:**
+  - With `ONION_PROXY_PROTOCOL=1` (compose), the onion port is a TCP listener that requires tor's PROXY v1 line, up to 107 bytes and within 5 s, and hands the socket to the onion HTTP server.
+  - Each circuit (its address, hashed with the boot salt and never logged) gets the clearnet per-client limits for connections, claims, checkouts and the webhook, under the existing shared onion totals.
+  - `PROXY UNKNOWN` is the shared bucket. A missing or malformed line drops the connection.
+- **Tests:** 250 → 263.
+  - tokens: 3.
+  - hardening: 6 (relay bytes per client, relay rooms per client, onion circuit limits, PROXY parsing, health and metrics, drain).
+  - claim: 3 (onion return URL, webhook limit, deep JSON).
+  - static: 1 (headers).
+  - `/health` and compose assertions were updated.
+- **End gate:**
+  - `npm run check` PASS.
+  - `npm test` 263/263 PASS.
+  - `npm run check:compose` PASS.
+  - `./gradlew :protocol:check checkStructure` PASS.
+- **SKIPPED:**
+  - The Android SDK modules, as before (no SDK here). The token-shape change in `:app` (`RoomTexts`, `AppLogicTest`) and the v2 fixtures in `:storage` and `:transport` tests are **not compiled or run here**; CI runs them on the push.
+  - **Not tested against a real tor:** there is no tor binary here. The PROXY parser was written to the PROXY v1 spec, accepts any valid source address, and was tested with lines in the form tor documents (`PROXY TCP6 fc00:dead:beef:4dad::…`). After deploying, open the onion address once. If it fails, recreate `tor` and `darkp2p` together (upgrade step 9).
+- **Open questions:**
+  1. The relay byte allowance per client (200 MB a day by default) also applies to people behind one NAT, such as an office or a carrier, who share an address. Pro rooms are exempt, and `RELAY_CLIENT_FREE_MB=0` turns it off.
+  2. Per-circuit limits slow down one Tor client but not a determined one: a new circuit is cheap. The shared onion totals remain the real ceiling.
+
+## Phase 6: CI, supply chain and operations
+
+- **Start gate:** `npm run check` PASS, `npm test` 263/263 PASS, `npm run check:compose` PASS.
+- **6.A:** `.github/dependabot.yml`, weekly: npm, GitHub Actions (grouped), Docker (`/` and `/tor`), docker-compose, Gradle (`/android`).
+- **6.B:**
+  - `ci.yml`: top-level `permissions: contents: read`, `persist-credentials: false` on checkout, every action pinned by commit SHA with its version in a comment.
+  - `npm audit --omit=dev` (0 vulnerabilities today).
+  - Trivy scans the built image with the `aquasec/trivy` image pinned by digest; HIGH/CRITICAL with a fix fail the job.
+  - The smoke test polls `/health` for up to 30 s and prints the container log on failure, instead of `sleep 2`.
+  - `codeql.yml`: JavaScript (no build) and Kotlin (Gradle `:app:assembleFullDebug`), on push, pull request and weekly.
+- **6.C:** `browser` job: `npm install --no-save playwright@1.63.0`, Chromium with its system packages, `node --test test/browser.test.mjs`. The android job runs `ChromiumInteropTest` the same way. Playwright stays out of `package.json`.
+- **6.D:** `scripts/backup-onion-keys.sh backup|restore` and a README section.
+  - Backup streams the three key files out of the `tor_data` volume as the `tor` user into a 0600 archive. It never overwrites an existing one.
+  - Restore first checks that the archive holds exactly `hostname`, `hs_ed25519_public_key` and `hs_ed25519_secret_key`, all regular files, with a valid v3 hostname. It then stops tor, writes the keys as root, sets `tor:tor` ownership and 700/600 modes, and starts tor.
+  - Checked against a stand-in tor container (Alpine, `tor` user, real compose volume). The secret key survived `docker compose down -v` byte for byte, and the ownership and modes came back right. Tested from another working directory too.
+- **6.E:** `.github/workflows/release.yml` on `v*` tags.
+  - It checks the tag against `package.json`, runs audit, check and tests, then builds and pushes `ghcr.io/<owner>/darkp2p:<version>` and `:latest` with OCI labels.
+  - It runs `gh release create` with notes giving the image digest and the page's CSP hash.
+  - New `scripts/page-hash.mjs`. README section "CI and Releases" covers how to cut a release. No tag was pushed.
+- **Tests:** 263 → 266 (`test/scripts.test.mjs`: page hash; backup and restore through a stand-in `docker`; restore refuses bad archives without touching docker).
+- **End gate:** `npm run check` PASS, `npm test` 266/266 PASS (including the 2 browser tests, run here against the local Playwright), `npm run check:compose` PASS. `android/` was not touched.
+- **SKIPPED / NOT VERIFIED HERE:**
+  - The image build and the Trivy scan could not run in this sandbox: its HTTPS proxy re-signs TLS, so `npm ci` inside the build and Trivy's database download both fail certificate checks. The pull request's CI run is the first real check of both.
+  - The release workflow has not run; it needs a pushed tag.
+  - Phases 0–4 were merged and ran CI through pull request #27. This pull request is the first CI run of Phase 5, including its Android SDK module changes (v2 token fixtures and `RoomTexts`).
+- **Merged** `main` into the branch. It had gained the on-device emulator job (`android-device`) and a relay-handshake fix in `InteropTest`. The emulator job's actions are now pinned by SHA too (`android-emulator-runner` v2.38.0, `upload-artifact` v7.0.2).
+- **First CI run (PR #30): Trivy failed the image**:
+  - 7 HIGH findings in Alpine's busybox and ssl_client, fixed in `1.37.0-r32`.
+  - Dozens in the npm and yarn shipped with the `node` base image (`tar`, `cross-spawn`, `brace-expansion`, ...).
+  - None in `ws` or the server.
+  - **Fix:** the `Dockerfile` now runs `apk upgrade` and deletes npm, npx, corepack and yarn after `npm ci`. The server only needs `node`, and nothing ran npm in the container.
+  - **Checked locally**, with the sandbox CA as a build secret and the `apk` step left out because it cannot reach the Alpine mirrors here:
+    - `ws` loads, and `/health` answers `ok`;
+    - the healthcheck reports `healthy`;
+    - Trivy reports only the 7 Alpine findings that `apk upgrade` removes.
+- **Sourcery review on PR #30 (11 comments): what was changed.**
+  - **Limiter (`allowInWindows`)** fixes three things:
+    - It evicts only buckets whose window has ended, and refuses a new bucket while the map is full of live windows. Before, a flood of new keys could reset other clients' counts, including the shared onion total; onion circuits are cheap to create.
+    - It checks every bucket before charging any, so a request refused by the shared onion total no longer costs the circuit its own quota.
+    - The block is marked `darkp2p-limiter` and tested on its own (`test/limiter.test.mjs`, 4 tests; 3 of them fail on the old code).
+  - **Other buckets:** connection buckets now prefer evicting one whose window is empty. Relay byte buckets prefer one whose 24-hour window has emptied, then fall back to the oldest. Refusing instead would let one holder of an IPv6 /48 deny free relay to everyone for a day.
+  - **Pro token secrets:** two different secrets with the same 32-bit key ID now stop the server at startup. The docs say to keep `PRO_TOKEN_SECRET_PREVIOUS` for `PRO_TOKEN_DAYS`, not a fixed 30 days.
+  - **Drain:** the docs say to raise `stop_grace_period` when `DRAIN_MS` is above 25 s.
+  - **`backup-onion-keys.sh`:**
+    - **Restore as the `tor` user.** Restore ran as root to chown. Under the service's `cap_drop: ALL`, root can neither chown nor enter tor's 0700 directory (confirmed in a container), so restore failed and left tor stopped. It now runs as `tor`.
+    - **Safe swap.** Restore unpacks to a staging directory, swaps it in and keeps `hidden_service.prev`. It restarts tor however it ends, then checks that tor serves the archive's hostname.
+    - **Archive check.** The archive check now also requires the hostname to encode the archive's public key.
+    - **Lock and atomic backup.** `flock` serialises backup and restore. Each backup writes its own `mktemp` file and publishes it with a no-clobber hard link.
+    - **Checked** against a stand-in tor service with `cap_drop: ALL` and `no-new-privileges`, using a real v3 key set: the key was restored byte for byte, with `tor` ownership.
+  - **README upgrade step 2:** the one-time `chown` of the tor volume has the same capability problem. It now adds `--cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER`, checked in the same container.
+  - **Release workflow:** the tagged commit must be on `main`. `:latest` moves only for the highest version tag. Runs are serialised, and the job uses a `release` environment, where an approval can be required.
+- **Sourcery re-review.** Two comments on the earlier head were already fixed by the commit above: the backup temporary file and root under `cap_drop`.
+- **New finding fixed:** `relayRoomsOfClients` counted the union of both peers' rooms, so two clients with 1 room each were refused a shared third room under a limit of 2. It also switched the room limit off with `RELAY_CLIENT_FREE_MB=0`.
+  - It now counts each clearnet client's rooms on its own, takes the highest, and does not depend on byte metering.
+  - New test in `hardening.test.mjs`; it fails on the old code. `wsPair` gained `headersB` to give the two peers different addresses.
+- **Android CI on PR #30** (the first run with the SDK modules):
+  - **`TorTest` (`:transport`):** it compared the whole `/health` body with `ok`. Phase 5.F added two level lines, so it now checks the first line, as the container healthcheck does. This was the only Android reader of `/health`, and it failed on every run; a later run only hid it because Gradle stopped at the `:app` failure first.
+  - **`AppLogicTest` QR round trip (`:app`), flaky:**
+    - The link is random, and ZXing's single-code reader misreads about 1 code in 150 rendered at 4 px per module. A run of data modules looks like a finder pattern and the reader picks the wrong three. Reproduced at 40 in 6,000, and the same with a 4-module margin.
+    - `QrCodes.decode` now falls back to `QRCodeMultiReader`, which tries the other combinations of finder patterns. That also helps camera scans.
+    - The test keeps a random link and adds two links that the single-code reader alone misreads.
+    - Checked by compiling `QrCodes.kt` with Kotlin 2.4.21 against ZXing 3.5.4 here: 0 failures in 2,002 links, including those two. A blank picture still reads as null.
+- **Copilot follow-up (2 comments):**
+  - **Restore hostname:** restore now deletes the staged `hostname`, so the final check reads the one tor writes from the secret key it loaded, not the archive's copy. Checked against a stand-in that, like tor, writes `hostname` from the key it holds. A matching archive restores. A mismatched one is reported, with the old keys left in `hidden_service.prev`, and tor keeps running.
+  - **Release queue:** the `concurrency` group is gone, because a group keeps only one pending run and a third tag would have dropped the waiting one. The build pushes only the version tag. A last step fetches the tags again and moves `:latest` (with `buildx imagetools create`) only if this is still the highest version.
+- **CI on a7b4146:** `relay.test.mjs` "a sender that keeps sending far past the cap is closed with 1008" timed out after 25 s. It takes about 8 s here and in every other CI run (8,087 ms on the previous commit), and nothing it exercises changed in that commit.
+  - It was not reproduced in 12 isolated parallel runs or 6 concurrent full-suite runs. Reading the pause/resume paths (rate throttle, receiver backpressure, peer leaving, idle expiry) turned up no way to leave the sender paused.
+  - The test now reports, if it times out, the notices the sender got, its buffered bytes, its socket state and what the receiver received, so a repeat says where it stuck.
+  - **Not resolved:** cause unknown.
+- **Found while trying to reproduce it:** `test/scripts.test.mjs` failed when two suites ran at once, because the script's `flock` file in `/tmp` was shared ("another backup or restore is running"). Each test sandbox now sets its own `TMPDIR`. Three concurrent full runs: 271/271 each.
+- **Copilot: onion HTTP timeouts (confirmed, fixed).** With `ONION_PROXY_PROTOCOL=1` the onion HTTP server never calls `listen()`; sockets are handed to it from `onionTcp`. Node starts the checks behind `headersTimeout` and `requestTimeout` only on `'listening'`, so unfinished onion requests never timed out: still open at 50 s, against 408 at 30 s on clearnet.
+  - `onionTcp` now passes its `'listening'` on to the onion HTTP server.
+  - Both servers check every 5 s (`connectionsCheckingInterval`), so the 15 s header limit applies within 20 s instead of up to 45 s.
+  - New test in `hardening.test.mjs`: unfinished headers get `408` after 15–25 s on both listeners. It fails on the old code.
+- **Copilot: `:latest` race.** Checking and then moving `:latest` within each release run was not atomic, so an older run could pass the check and move it after a newer one had. Moving `:latest` is now a separate `latest` job, serialized with `concurrency: release-latest`. It promotes the newest `vX.Y.Z` tag whose image exists, not the release that started it. A run GitHub drops from the queue, or one that runs last, therefore still leaves `:latest` on the newest published version, and version releases are never dropped.
+
+## Phase D0: Desktop scaffolding and shared vectors (Track D)
+
+- **Start gate:** `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+- **Workspace** (`desktop/`):
+  - `Cargo.toml` with the six crates (`protocol`, `transport`, `storage`, `os-integration`, `app`, `cli`), all `publish = false`, MIT.
+  - Workspace lints forbid `unsafe` and deny `todo!`, `unimplemented!` and `dbg!`.
+  - `rust-toolchain.toml` pins 1.97.0 with rustfmt and clippy. `Cargo.lock` is committed.
+  - The crates have no dependencies yet. `cli` builds `darkp2p`, which answers `--version` and `--help` and exits 2 with usage otherwise; 3 integration tests.
+- **Purity gate** (`desktop/scripts/check-purity.sh`):
+  - It refuses I/O, runtime, network, TLS, OS-randomness, file and OS-integration crates in `protocol`'s normal and build dependency tree, and `std::net`, `std::fs`, `std::process`, `std::env` or `std::thread` in `protocol/src` (comment lines are skipped).
+  - `--self-test` works on a copy. It requires exit status 1 (a finding), not 2 (cargo could not read the workspace), for a `tokio` dependency and for three std-import forms.
+  - Two bugs in my first draft, caught by the self-test:
+    - the tokio line was appended under `[lints]`, so cargo failed and the test passed for the wrong reason;
+    - the doc comment that names `std::net` tripped the source check.
+- **`deny.toml`:**
+  - Permissive licences only. A scratch copy with webrtc, arti-client (onion-service-client), tokio-tungstenite (rustls), tokio-socks, keyring, zbus, tar, fs4 and tempfile added gave `licenses ok`.
+  - All advisories fatal; OpenSSL and native-tls banned; one version of each crypto crate; crates.io only.
+  - Checked on a scratch copy: a second `sha2` version and `openssl` each fail the check.
+- **CI:** `.github/workflows/desktop.yml`:
+  - Jobs:
+    - fmt, clippy (`-D warnings`) and test (`--locked`) on `ubuntu-latest` and `windows-latest`;
+    - `gates` on Ubuntu: purity gate, its self-test, and `cargo-deny-action` v2.1.5 pinned by SHA.
+  - Runs on changes to `desktop/**`, `test/vectors/**` or the workflow itself, and weekly.
+  - Read-only permissions, `persist-credentials: false`.
+- **Dependabot:** `cargo` in `/desktop`, weekly.
+- **Docs:**
+  - `test/vectors/README.md` documents every group and field of `v3.json` and `android-v3.json`, with a wire summary (frame, AAD, keys, safety number), for a third implementation. Each claim about the data was checked against the files. Three were wrong in the first draft and were fixed:
+    - type-byte flips also give `legacy` and `auth`;
+    - `parseMeta` already sanitizes names and defaults `mime`;
+    - the page uses `candidateExposesIp` for its IP badge, not to filter.
+  - `desktop/README.md` covers the crates, the commands and the gates.
+  - PLAN D0 "As built".
+- **End gate:**
+  - `npm run check` PASS, `npm test` 272/272 PASS, `npm run check:compose` PASS.
+  - In `desktop/`: `cargo fmt --check` PASS, `cargo clippy --workspace --all-targets --locked -D warnings` PASS, `cargo test --workspace --locked` 3/3 PASS, purity gate and self-test PASS, `cargo deny check` (0.22.3) PASS.
+  - `android/` was not touched.
+- **CI on PR #30 (b7f10c9):** every job passed. That includes `desktop (ubuntu-latest)`, `desktop (windows-latest)` (the first Windows build; this sandbox is Linux), and `gates` (purity gate, its self-test, and `cargo-deny-action`).
+

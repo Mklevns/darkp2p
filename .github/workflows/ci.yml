@@ -6,22 +6,32 @@ on:
   pull_request:
     branches: [main]
 
+# Every job reads the repository and nothing else.
+permissions:
+  contents: read
+
 jobs:
   validate-and-build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
 
       - name: Install dependencies
         run: npm ci
+
+      # Known vulnerabilities in what ships (ws); dev tooling is excluded.
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev
 
       # node --check server.js, then scripts/check-inline-js.mjs: a syntax
       # check of every executable inline <script> in public/index.html.
@@ -38,12 +48,50 @@ jobs:
       - name: Build Docker image
         run: docker build -t darkp2p:ci .
 
+      # HIGH and CRITICAL findings that have a fix fail the build.
+      - name: Scan image with Trivy
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress darkp2p:ci
+
       - name: Smoke test /health endpoint
         run: |
           docker run -d --name darkp2p-test -p 3000:3000 darkp2p:ci
           trap "docker rm -f darkp2p-test" EXIT
-          sleep 2
-          curl -fsS http://127.0.0.1:3000/health | grep -q "^ok$"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health | grep -q "^ok$"; then exit 0; fi
+            sleep 1
+          done
+          docker logs darkp2p-test
+          exit 1
+
+  # test/browser.test.mjs against a real headless Chromium. Playwright is
+  # installed here only; it is not a dependency of the project.
+  browser:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies and Playwright
+        run: |
+          npm ci
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+
+      - name: Browser tests
+        run: node --test test/browser.test.mjs
 
   # The Android client (android/). Its :protocol tests read test/vectors/v3.json,
   # which the Node job above checks against public/index.html.
@@ -55,29 +103,37 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       # :transport's tests run the real server.js and the real page script.
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
 
-      - name: Install server dependencies
+      # Playwright and its Chromium for ChromiumInteropTest (test/interop/chromium.mjs).
+      - name: Install server dependencies and Playwright
         working-directory: .
-        run: npm ci
+        run: |
+          npm ci
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
 
       # Structural checks (module graph, :protocol purity, forbidden APIs,
       # pinned versions), unit and interop tests and lint, then one APK per flavor.
       # Dependencies are verified against gradle/verification-metadata.xml.
       - name: Check and build
+        env:
+          DARKP2P_CHROMIUM: "1"
         run: ./gradlew --no-daemon check :app:assembleFullDebug :app:assembleLibreRelease
 
   # The tests that need Android itself (android/*/src/androidTest): the Keystore
@@ -93,10 +149,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
@@ -109,7 +167,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: On-device tests (API ${{ matrix.api-level }})
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ matrix.api-level }}
           arch: x86_64
@@ -120,7 +178,7 @@ jobs:
 
       - name: Keep the test reports
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-device-reports-api-${{ matrix.api-level }}
           path: android/*/build/reports/androidTests/

@@ -1,0 +1,44 @@
+# Weekly update pull requests for every pinned dependency in the repository.
+# Actions and images are pinned by digest or commit; Dependabot moves the pin
+# together with its version comment.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Dockerfile (node base image) and tor/Dockerfile.
+  - package-ecosystem: docker
+    directories: ["/", "/tor"]
+    schedule:
+      interval: weekly
+
+  # The caddy and coturn images in docker-compose.yml.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # The desktop client's Rust workspace (Track D). The toolchain itself is
+  # pinned in desktop/rust-toolchain.toml and moved by hand.
+  - package-ecosystem: cargo
+    directory: /desktop
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

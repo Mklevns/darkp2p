@@ -70,7 +70,7 @@ test('darkp2p env has no merged list items and keeps .env values', { skip }, () 
 test('darkp2p environment: interpolates nothing, only fixed non-secret values', { skip }, () => {
   // With an empty .env, anything left must come from `environment:` itself.
   const env = renderCompose('').services.darkp2p.environment;
-  assert.deepEqual(env, { PORT: '3000', ONION_PORT: '3001' });
+  assert.deepEqual(env, { PORT: '3000', ONION_PORT: '3001', ONION_PROXY_PROTOCOL: '1' });
 });
 
 test('caddy keeps DOMAIN; tor forwards to the onion listener', { skip }, () => {
@@ -86,10 +86,14 @@ test('caddy keeps DOMAIN; tor forwards to the onion listener', { skip }, () => {
   const lines = torrc.split('\n').map((l) => l.trim());
   for (const want of ['SocksPort 0', 'HiddenServiceDir /var/lib/tor/hidden_service/',
     'HiddenServicePort 80 darkp2p:3001', 'HiddenServiceMaxStreams 256',
-    'HiddenServiceMaxStreamsCloseCircuit 1']) {
+    'HiddenServiceMaxStreamsCloseCircuit 1', 'HiddenServiceExportCircuitID haproxy']) {
     assert.ok(lines.includes(want), `torrc missing: ${want}`);
   }
   assert.doesNotMatch(torrc, /darkp2p:3000/);
+  // tor sends the PROXY line only if darkp2p expects it, and the other way round.
+  assert.equal(cfg.services.darkp2p.environment.ONION_PROXY_PROTOCOL, '1');
+  // Long enough for the drain (DRAIN_MS 10 s + 5 s).
+  assert.ok(parseFloat(cfg.services.darkp2p.stop_grace_period) >= 15, `stop_grace_period ${cfg.services.darkp2p.stop_grace_period}`);
   const df = readFileSync(join(ROOT, 'tor', 'Dockerfile'), 'utf8');
   assert.match(df, /^FROM alpine:3\.(2[2-9]|[3-9]\d)\.\d+$/m, 'tor base must be a supported Alpine (3.22+)');
   assert.match(df, /apk add --no-cache tor=\d+\.\d+\.\d+\.\d+-r\d+/);
