@@ -19,16 +19,10 @@ on:
     tags: ["desktop-v*"]
   pull_request:
     branches: [main]
+    # Everything that ends up in an installer: any desktop source, so a
+    # change that breaks packaging is caught before it reaches a tag.
     paths:
-      - "desktop/packaging/**"
-      - "desktop/app/tauri.conf.json"
-      - "desktop/app/Cargo.toml"
-      - "desktop/app/build.rs"
-      - "desktop/app/src/main.rs"
-      - "desktop/cli/src/main.rs"
-      - "desktop/Cargo.toml"
-      - "desktop/Cargo.lock"
-      - "desktop/rust-toolchain.toml"
+      - "desktop/**"
       - "scripts/publish-desktop.sh"
       - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
@@ -237,7 +231,11 @@ jobs:
           # The uninstaller copies itself and returns at once: wait for the files to go.
           for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir 'darkp2p.exe')); $i++) { Start-Sleep -Seconds 1 }
           if (Test-Path (Join-Path $dir 'darkp2p.exe')) { throw 'darkp2p.exe is still there after uninstall' }
-          if (Test-Path -LiteralPath 'HKCU:\Software\Classes\*\shell\darkp2p.send') { throw 'the Send with darkp2p verb is still there' }
+          foreach ($k in 'HKCU:\Software\Classes\darkp2p',
+                         'HKCU:\Software\Classes\*\shell\darkp2p.send',
+                         'HKCU:\Software\Classes\Directory\shell\darkp2p.send') {
+            if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
+          }
           Write-Output 'NSIS installs, runs and uninstalls cleanly'
 
       # The MSI installs for every user into Program Files.
@@ -251,6 +249,9 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart', '/l*v', 'msi-install.log' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content msi-install.log -Tail 60; throw "msiexec /i exited with $($p.ExitCode)" }
           $dir = Join-Path $env:ProgramFiles 'darkp2p'
+          foreach ($f in 'darkp2p.exe', 'darkp2p-app.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f is not installed in $dir" }
+          }
           $got = & (Join-Path $dir 'darkp2p.exe') --version
           if ($got -ne "darkp2p $env:VERSION") { throw "darkp2p --version printed '$got'" }
           Write-Output "darkp2p --version -> $got"
@@ -264,7 +265,11 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
           if (Test-Path (Join-Path $dir 'darkp2p.exe')) { throw 'darkp2p.exe is still there after uninstall' }
-          if (Test-Path -LiteralPath 'HKLM:\Software\Classes\*\shell\darkp2p.send') { throw 'the Send with darkp2p verb is still there' }
+          foreach ($k in 'HKLM:\Software\Classes\darkp2p',
+                         'HKLM:\Software\Classes\*\shell\darkp2p.send',
+                         'HKLM:\Software\Classes\Directory\shell\darkp2p.send') {
+            if (Test-Path -LiteralPath $k) { throw "$k is still there after uninstall" }
+          }
           Write-Output 'MSI installs, runs and uninstalls cleanly'
 
   smoke-linux:
@@ -479,5 +484,21 @@ jobs:
             echo "2. \`minisign -Sm desktop-$VERSION/SHA256SUMS.txt -s <release key>\` on the offline machine; attach the \`.minisig\`."
             echo "3. \`scripts/publish-desktop.sh desktop-$VERSION <user@droplet>\`, then publish this draft."
           } > release-notes.md
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "darkp2p desktop $VERSION" \
-            --notes-file release-notes.md release/*
+          # The draft must name the commit these installers came from.
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "$TAG now points at $tagged, not the built $GITHUB_SHA" >&2
+            exit 1
+          fi
+          # A re-run finds the draft an earlier attempt made, and refreshes it.
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null); then
+            if [ "$draft" != true ]; then
+              echo "$TAG is already published; not touching it" >&2
+              exit 1
+            fi
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber release/*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "darkp2p desktop $VERSION" --notes-file release-notes.md release/*
+          fi

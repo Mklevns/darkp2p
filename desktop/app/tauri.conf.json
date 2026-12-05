@@ -63,12 +63,18 @@
     },
     "linux": {
       "deb": {
+        "recommends": [
+          "python3-nautilus"
+        ],
         "files": {
           "/usr/share/kio/servicemenus/darkp2p-send.desktop": "../packaging/dolphin/darkp2p-send.desktop",
           "/usr/share/nautilus-python/extensions/darkp2p_send.py": "../packaging/nautilus/darkp2p_send.py"
         }
       },
       "rpm": {
+        "recommends": [
+          "nautilus-python"
+        ],
         "release": "1",
         "files": {
           "/usr/share/kio/servicemenus/darkp2p-send.desktop": "../packaging/dolphin/darkp2p-send.desktop",

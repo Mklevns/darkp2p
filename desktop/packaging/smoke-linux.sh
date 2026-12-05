@@ -52,7 +52,7 @@ case $kind in
     apt-get install -y -qq --no-install-recommends "$file" > /dev/null
     ;;
   rpm)
-    dnf install -y -q "$file" > /dev/null
+    dnf install -y -q --setopt=install_weak_deps=False "$file" > /dev/null
     ;;
   *) die "unknown kind $kind" ;;
 esac

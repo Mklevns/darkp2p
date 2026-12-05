@@ -14,11 +14,12 @@
 # 1. verify.sh against the keys pinned in desktop/packaging/keys/: every
 #    checksum, every updater signature, latest.json, and the release key's
 #    signature over SHA256SUMS.txt (and the OpenPGP one, if present);
-# 2. the version must be newer than the live latest.json, and must not be
-#    on the server already;
+# 2. one publish at a time (<root>/.publish.lock), and the version must be
+#    newer than the live latest.json;
 # 3. rsync into <root>/.incoming-v<version>/, check every hash there, then
 #    rename it to <root>/v<version>/ (one rename: a partial upload is never
-#    a version directory);
+#    a version directory). A run that stopped after the rename can be
+#    run again: it checks the version directory and carries on;
 # 4. the pinned public keys go to <root>/keys/;
 # 5. last, latest.json is copied beside and renamed over <root>/latest.json,
 #    so the updater sees the old manifest or the new one, never half of one;
@@ -73,6 +74,12 @@ copy_dir() {
   fi
 }
 
+# One publish at a time per root: from the version check to the manifest
+# switch. mkdir is atomic; a crashed run leaves the lock for a person to look at.
+remote 'mkdir -p "$1" && mkdir "$1/.publish.lock"' "$root" \
+  || die "$root/.publish.lock exists: another publish is running, or one crashed (check, then rmdir it)"
+trap 'remote '"'"'rmdir "$1/.publish.lock"'"'"' "$root" || echo "publish-desktop: could not remove $root/.publish.lock" >&2' EXIT
+
 # 2. Newer than what is live, and not already there.
 live=$(remote 'f=$1/latest.json; if [ -f "$f" ]; then cat "$f"; fi' "$root")
 live_version=$(printf '%s' "$live" | node -e '
@@ -92,17 +99,25 @@ if [ -n "$live_version" ]; then
 else
   echo "publish-desktop: nothing is live yet, publishing $version"
 fi
-remote '[ ! -e "$1/v$2" ]' "$root" "$version" || die "$root/v$version already exists on the server"
-
-# 3. Upload into a staging directory, check it there, then rename.
-incoming=$root/.incoming-v$version
-# A leftover from a failed run is started over.
-remote 'mkdir -p "$1" && rm -rf -- "$2"' "$root" "$incoming"
-copy_dir "$dir" "$incoming"
-remote 'cd "$1" && sha256sum --strict --quiet -c SHA256SUMS.txt && [ -f SHA256SUMS.txt.minisig ]' "$incoming" \
-  || die "the upload in $incoming does not match SHA256SUMS.txt; nothing was published"
-remote 'mv -T -- "$1" "$2"' "$incoming" "$root/v$version"
-echo "publish-desktop: uploaded $root/v$version"
+# 3. Upload into a staging directory, check it there, then rename. A run
+# that stopped after the rename resumes here: the version directory must
+# then hold exactly this release, checked again.
+final=$root/v$version
+sums=$(sha256sum < "$dir/SHA256SUMS.txt" | cut -d' ' -f1)
+if remote '[ -e "$1" ]' "$final"; then
+  remote 'cd "$1" && [ "$(sha256sum < SHA256SUMS.txt | cut -d" " -f1)" = "$2" ] && sha256sum --strict --quiet -c SHA256SUMS.txt && [ -f SHA256SUMS.txt.minisig ]' \
+    "$final" "$sums" || die "$final exists and is not this release; look at it before publishing again"
+  echo "publish-desktop: $final is already uploaded and intact; resuming"
+else
+  incoming=$root/.incoming-v$version
+  # A leftover from a failed run is started over.
+  remote 'rm -rf -- "$1"' "$incoming"
+  copy_dir "$dir" "$incoming"
+  remote 'cd "$1" && sha256sum --strict --quiet -c SHA256SUMS.txt && [ -f SHA256SUMS.txt.minisig ]' "$incoming" \
+    || die "the upload in $incoming does not match SHA256SUMS.txt; nothing was published"
+  remote 'mv -T -- "$1" "$2"' "$incoming" "$final"
+  echo "publish-desktop: uploaded $final"
+fi
 
 # 4. The public keys, for people verifying by hand.
 remote 'mkdir -p "$1/keys"' "$root"
