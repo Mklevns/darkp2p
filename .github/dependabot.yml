@@ -44,9 +44,11 @@ updates:
     open-pull-requests-limit: 5
     # desktop/deny.toml allows one version of each crypto crate. webrtc-rs
     # (rtc-crypto 0.21) is still on the RustCrypto 0.10 line (sha1 0.10,
-    # hmac 0.12, aes 0.8, ctr 0.9), so these moves would put a second copy
-    # in the build; tokio-tungstenite 0.30 brings sha1 0.11. Lift each entry
-    # when webrtc-rs moves, and move the RustCrypto crates together.
+    # hmac 0.12, aes 0.8, ctr 0.9). aes-gcm 0.11 would add a second aes and
+    # ctr, and hkdf 0.13 a second hmac (0.13); tokio-tungstenite 0.30 brings
+    # sha1 0.11. sha2 0.11 is already in the build for Tauri, but the protocol
+    # crate cannot take it without hkdf 0.13. Lift these when webrtc-rs moves,
+    # and move the RustCrypto crates together.
     ignore:
       - dependency-name: aes
         versions: [">= 0.9"]
