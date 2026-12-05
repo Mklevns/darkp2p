@@ -348,5 +348,6 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **SKIPPED / NOT VERIFIED HERE:**
   - The image build and the Trivy scan could not run in this sandbox: its HTTPS proxy re-signs TLS, so `npm ci` inside the build and Trivy's database download both fail certificate checks. The pull request's CI run is the first real check of both.
   - The release workflow has not run; it needs a pushed tag.
-  - The pull request is also the first CI run of Phases 0–5 (CI runs on pull requests and on `main` only), including the Android SDK modules.
+  - Phases 0–4 were merged and ran CI through pull request #27. This pull request is the first CI run of Phase 5, including its Android SDK module changes (v2 token fixtures and `RoomTexts`).
+- **Merged** `main` into the branch. It had gained the on-device emulator job (`android-device`) and a relay-handshake fix in `InteropTest`. The emulator job's actions are now pinned by SHA too (`android-emulator-runner` v2.38.0, `upload-artifact` v7.0.2).
 

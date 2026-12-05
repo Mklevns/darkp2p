@@ -541,7 +541,7 @@ Every pull request to `main` runs `.github/workflows/ci.yml` and `codeql.yml`:
 
 * **Node:** `npm audit --omit=dev`, `npm run check`, `npm test`, the compose check, an image build, a Trivy scan of the image (HIGH or CRITICAL findings with a fix fail the build) and a smoke test that waits for `/health`.
 * **Browser:** `test/browser.test.mjs` in headless Chromium. Playwright is installed by the job only; it is not a dependency of the project.
-* **Android:** `./gradlew check` and both APK flavors, with the Chromium interop test switched on.
+* **Android:** `./gradlew check` and both APK flavors, with the Chromium interop test switched on, and the on-device tests on emulators (API 29 and 34).
 * **CodeQL:** JavaScript and Kotlin, also weekly.
 
 Workflows have read-only tokens by default, and every action and image is pinned by commit or digest. Dependabot (`.github/dependabot.yml`) opens weekly update pull requests for npm, the actions, the Dockerfiles, the compose images and Gradle.
