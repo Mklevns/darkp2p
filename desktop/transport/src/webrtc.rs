@@ -169,7 +169,7 @@ struct Handler {
     pc: u64,
     mode: IceMode,
     poster: Poster,
-    channels: mpsc::UnboundedSender<Arc<dyn DataChannel>>,
+    channels: mpsc::Sender<Arc<dyn DataChannel>>,
     states: mpsc::UnboundedSender<RTCPeerConnectionState>,
 }
 
@@ -198,7 +198,9 @@ impl PeerConnectionEventHandler for Handler {
     }
 
     async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
-        let _ = self.channels.send(channel);
+        if let Err(error) = self.channels.try_send(channel) {
+            let _ = error.into_inner().close().await;
+        }
     }
 }
 
@@ -212,7 +214,7 @@ impl Session {
         mut commands: mpsc::UnboundedReceiver<Command>,
         frames: OutReceiver,
     ) -> Result<(), Failure> {
-        let (channels_tx, mut channels) = mpsc::unbounded_channel();
+        let (channels_tx, mut channels) = mpsc::channel(1);
         let (states_tx, mut states) = mpsc::unbounded_channel();
         let servers = ice_servers
             .into_iter()
@@ -256,7 +258,9 @@ impl Session {
                 )
                 .await
                 .map_err(drop)?;
-            let _ = channels_tx.send(channel);
+            if let Err(error) = channels_tx.try_send(channel) {
+                let _ = error.into_inner().close().await;
+            }
             let offer = pc.create_offer(None).await.map_err(drop)?;
             pc.set_local_description(offer.clone())
                 .await
@@ -290,10 +294,11 @@ impl Session {
                     }
                 },
                 Some(channel) = channels.recv() => {
-                    // One DataChannel per connection; a second one is ignored.
                     if let Some(frames) = frames.take() {
                         tasks.push(AbortOnDrop(tokio::spawn(read_loop(self.pc, channel.clone(), self.poster.clone()))));
                         tasks.push(AbortOnDrop(tokio::spawn(send_loop(channel, frames, self.poster.clone()))));
+                    } else {
+                        let _ = channel.close().await;
                     }
                 }
                 Some(state) = states.recv() => {
