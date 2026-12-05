@@ -86,8 +86,8 @@ class InteropTest {
                 app.awaitNotice(Notice.KEY_VERIFIED, count = 2)
                 val after = app.awaitReady().relayRemaining!!
                 // Since that `ready`, only the new key handshake crossed the relay:
-                // the page's hello (125 bytes), the app's with its caps field (141), two hello-acks (75 each).
-                assertEquals(before - (125 + 141 + 75 + 75), after)
+                // two hellos (205 bytes each) and two hello-acks (132 bytes each), including the SAS fields.
+                assertEquals(before - (205 + 205 + 132 + 132), after)
                 assertEquals(emptyList(), page.errors().filterNot { it.startsWith("Remote peer disconnected") })
             }
         }
