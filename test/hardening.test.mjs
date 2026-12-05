@@ -91,6 +91,29 @@ test('5.B one client holds at most MAX_RELAY_ROOMS_PER_CLIENT relay rooms; other
   });
 });
 
+test('5.B the room limit counts each peer\'s own rooms, and holds without byte metering', async () => {
+  await withServer({ MAX_RELAY_ROOMS_PER_CLIENT: '2', RELAY_CLIENT_FREE_MB: '0' }, async (srv) => {
+    const ip = (n) => ({ 'X-Forwarded-For': `10.52.0.${n}` });
+    const on = async (p) => {
+      p.a.send({ type: 'ws-fallback' });
+      await p.b.waitFor((m) => m.type === 'ws-fallback');
+    };
+    // Clients 1 and 2 hold one relay room each, with other people.
+    const r1 = await wsPair(srv.port, { headers: ip(1), headersB: ip(9) });
+    const r2 = await wsPair(srv.port, { headers: ip(2), headersB: ip(8) });
+    await on(r1);
+    await on(r2);
+    // Together that is two rooms, but each would hold only two with this one.
+    const both = await wsPair(srv.port, { headers: ip(1), headersB: ip(2) });
+    await on(both);
+    // Client 1 is now at the limit, also with metering off.
+    const third = await wsPair(srv.port, { headers: ip(1), headersB: ip(7) });
+    third.a.send({ type: 'ws-fallback' });
+    await third.a.waitFor((m) => m.reason === 'relay-busy');
+    for (const p of [r1, r2, both, third]) p.close();
+  });
+});
+
 // --- 5.I onion circuits -----------------------------------------------------
 
 

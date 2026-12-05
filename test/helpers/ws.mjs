@@ -49,10 +49,11 @@ export async function wsClient(port, { origin = 'https://test.local', headers } 
   };
 }
 
-// Two clients in a fresh room, both past 'ready'.
-export async function wsPair(port, { token, room = randomBytes(16).toString('hex'), headers } = {}) {
+// Two clients in a fresh room, both past 'ready'. [headersB] gives b its own
+// headers (another address with X-Forwarded-For); by default it shares a's.
+export async function wsPair(port, { token, room = randomBytes(16).toString('hex'), headers, headersB = headers } = {}) {
   const a = await wsClient(port, { headers });
-  const b = await wsClient(port, { headers });
+  const b = await wsClient(port, { headers: headersB });
   a.send({ type: 'join', room, token });
   b.send({ type: 'join', room, token });
   const [ra, rb] = await Promise.all([a.waitFor((m) => m.type === 'ready'), b.waitFor((m) => m.type === 'ready')]);

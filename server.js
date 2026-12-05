@@ -1993,15 +1993,21 @@ function relayRemaining(room, now = Date.now()) {
   return Math.max(0, left);
 }
 
-// Active relay rooms with a peer in the same (metered) bucket as any peer of [room].
+// The most active relay rooms that any one clearnet client of [room] already
+// holds: each peer's bucket is counted on its own, so two peers are not
+// refused for rooms that only one of them is in. Onion clients are exempt.
+// This limit applies whether or not relay bytes are metered.
 function relayRoomsOfClients(room) {
-  const keys = new Set([...room.peers].filter(meteredClient).map((p) => p.client.key));
-  if (keys.size === 0) return 0;
-  let n = 0;
-  for (const other of rooms.values()) {
-    if (other !== room && other.relayActive && [...other.peers].some((p) => meteredClient(p) && keys.has(p.client.key))) n += 1;
+  const keyOf = (p) => (p.client && !p.client.isOnion ? p.client.key : null);
+  let most = 0;
+  for (const key of new Set([...room.peers].map(keyOf).filter(Boolean))) {
+    let n = 0;
+    for (const other of rooms.values()) {
+      if (other !== room && other.relayActive && [...other.peers].some((p) => keyOf(p) === key)) n += 1;
+    }
+    most = Math.max(most, n);
   }
-  return n;
+  return most;
 }
 
 function leaveRoom(ws) {

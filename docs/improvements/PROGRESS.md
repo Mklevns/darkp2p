@@ -375,4 +375,8 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
     - **Checked** against a stand-in tor service with `cap_drop: ALL` and `no-new-privileges`, using a real v3 key set: the key was restored byte for byte, with `tor` ownership.
   - **README upgrade step 2:** the one-time `chown` of the tor volume has the same capability problem. It now adds `--cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER`, checked in the same container.
   - **Release workflow:** the tagged commit must be on `main`. `:latest` moves only for the highest version tag. Runs are serialised, and the job uses a `release` environment, where an approval can be required.
+- **Sourcery re-review.** Two comments on the earlier head were already fixed by the commit above: the backup temporary file and root under `cap_drop`.
+- **New finding fixed:** `relayRoomsOfClients` counted the union of both peers' rooms, so two clients with 1 room each were refused a shared third room under a limit of 2. It also switched the room limit off with `RELAY_CLIENT_FREE_MB=0`.
+  - It now counts each clearnet client's rooms on its own, takes the highest, and does not depend on byte metering.
+  - New test in `hardening.test.mjs`; it fails on the old code. `wsPair` gained `headersB` to give the two peers different addresses.
 
