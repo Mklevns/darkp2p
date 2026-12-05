@@ -606,16 +606,10 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **Manual QA** (`docs/improvements/D4-QA.md`): **not run**. It needs Windows 11, Windows 10, Ubuntu 24.04 GNOME Wayland and Fedora or KDE X11 desktops, which this environment does not have.
 - **Not covered:** the CLI ↔ Android run (no SDK, as in D2 and D3); the WebView2 bootstrapper (D5).
 
-## Phase D5: packaging and release pipeline (Track D)
+## Phase 7.A: Comparison page
 
-- **Start gate:** passed on bdd13f4 (`main`) before any change: cargo 204/204 with fmt and clippy; `npm run check`.
-- **Added:** `.github/workflows/desktop-release.yml`; `desktop/packaging/` (`build.sh`, `normalize-deb.sh`, `assemble.sh`, `verify.sh`, `smoke-linux.sh`, `names.sh`, `tauri.release.json`, `windows/{hooks.nsh,send-with.wxs}`, `dolphin/darkp2p-send.desktop`, `nautilus/darkp2p_send.py`, `aur/PKGBUILD.in`, `keys/README.md`); `scripts/publish-desktop.sh`. **Changed:** `desktop/app/tauri.conf.json` (bundle section; the version now comes from Cargo), `desktop/app/src/main.rs` (`--version` before any window). PLAN D5 "As built" has the design.
-- **Decisions followed:** D-2 (no Authenticode; the draft's notes say so), D-3 (updater key only in the `desktop-release` environment; the release key never in CI, and nothing is published until the maintainer's offline signature verifies), D-4 (rsync to the Droplet's static directory, two versions kept, `latest.json` switched last).
-- **Run here** (Ubuntu 24.04 container, so not the 22.04 glibc baseline CI uses):
-  - `build.sh linux` built the AppImage, `.deb` and `.rpm`. The `.deb` installed, ran (`darkp2p --version`, `darkp2p-app --version`) and removed cleanly in a clean `ubuntu:24.04` container; the AppImage ran with `--appimage-extract-and-run --version`. The same `.deb` fails on `ubuntu:22.04` (glibc 2.39), as expected for a 24.04 build: CI builds on 22.04.
-  - A second build from an empty `target/` gave a byte-identical `.deb` (and AppImage).
-  - `assemble.sh` and `verify.sh` with throwaway keys (Windows files stubbed): 12 checksums, 5 updater signatures that `minisign -V` accepts, `latest.json`. Refused: a changed byte, an unlisted file, a swapped `.sig`.
-  - `publish-desktop.sh` to a local directory and, through stand-in `ssh` and `rsync`, to a "remote" one: 0.0.0, 0.0.2, 0.1.0 published in order, 0.0.0 pruned, the same version and an older one refused.
-  - `shellcheck` clean on every script.
-- **Not run here:** the Windows build and its smoke tests, and the `.rpm` and Debian 12 smoke tests (no package mirrors reachable from this container). The pull request's own run of `desktop-release.yml` covers them.
-- **Needs the maintainer before the first release:** the release and updater keys, `desktop/packaging/keys/{release,updater}.pub`, and the `desktop-release` environment with its two secrets (`desktop/packaging/keys/README.md`).
+- **Done 2026-12-05.** All 15 "Not verified" cells in `public/compare.html` now carry facts from each project's own site or repository, read on 2026-12-05: wormhole.app (home page, `/faq`, `/security`, `/roadmap`), toffeeshare.com (home page, `/faq`), FilePizza's README, and PairDrop's `docs/faq.md` and `docs/host-your-own.md`. Both columns stay; none was removed.
+- The VERIFY comments and the unused `.unk` style are gone. The cells name their source page in text instead of linking it, because `test/static.test.mjs` rejects external URLs on content pages unless they are on its `ALLOWED_EXTERNAL` list. The sitemap `lastmod` for `/compare` moves to 2026-12-05.
+- Tor Browser cells for FilePizza and ToffeeShare say "Not documented": neither project addresses Tor, and both send over WebRTC, which Tor Browser lacks (`/tor#webrtc`). The note under the table says that reasoning is ours.
+- The stale branch `claude/upbeat-ptolemy-0imqt2` (9edec17) was not merged: it replaced the cells with "Check their docs" labels rather than facts. Its README and PROGRESS edits (relay caps, server-visible metadata) are outside 7.A and are left for their own change.
+- **Gate:** `node --test test/static.test.mjs` 15/15, `npm run check`.
