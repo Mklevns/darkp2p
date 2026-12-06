@@ -26,4 +26,6 @@ pub const COMMANDS: &[&str] = &[
     "clear_token",
     "pro_checkout",
     "set_file_manager",
+    "check_update",
+    "install_update",
 ];

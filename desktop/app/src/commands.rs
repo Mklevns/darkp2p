@@ -44,6 +44,8 @@ pub struct AppView {
     pub claim: Option<ClaimView>,
     pub file_manager: bool,
     pub tray: bool,
+    /// Whether this build can update itself (it has the updater key).
+    pub updates: bool,
 }
 
 #[tauri::command]
@@ -85,6 +87,7 @@ pub async fn get_state(state: St<'_>) -> Result<AppView, String> {
         }),
         file_manager,
         tray: state.tray.load(Ordering::Relaxed),
+        updates: crate::update::available(),
     })
 }
 
@@ -264,6 +267,8 @@ pub struct SettingsPatch {
     /// 0 clears it (9050, then 9150).
     pub socks_port: Option<u16>,
     pub server: Option<String>,
+    pub update_check: Option<bool>,
+    pub update_asked: Option<bool>,
 }
 
 #[tauri::command]
@@ -284,6 +289,12 @@ pub async fn update_settings(state: St<'_>, patch: SettingsPatch) -> Result<Sett
         }
         if let Some(p) = patch.socks_port {
             s.socks_port = (p != 0).then_some(p);
+        }
+        if let Some(v) = patch.update_check {
+            s.update_check = v;
+        }
+        if let Some(v) = patch.update_asked {
+            s.update_asked = v;
         }
         if let Some(server) = patch.server {
             s.server = protocol::link::normalize_origin(server.trim())
@@ -458,4 +469,64 @@ pub async fn set_file_manager(enabled: bool) -> Result<bool, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// What a check found. The version comes from the unsigned list: it is what
+/// the server offers, and is only proven when the installer's signature,
+/// which names it, has been verified.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateView {
+    /// None: this is the newest version.
+    pub version: Option<String>,
+}
+
+/// Looks for a newer version, through Tor when Tor mode is on. Nothing is
+/// downloaded.
+pub async fn find_update(state: &AppState) -> Result<UpdateView, String> {
+    let _one = state.updating.lock().await;
+    let (tor, port) = {
+        let inner = state.inner.lock().await;
+        (inner.settings.tor, inner.settings.socks_port)
+    };
+    let route = if tor {
+        let network = Network::Tor(port.map(|p| std::net::SocketAddr::from(([127, 0, 0, 1], p))));
+        match crate::session::profile(network).await? {
+            transport::NetworkProfile::Tor { socks, isolation } => crate::update::Route::Tor {
+                socks,
+                isolation: isolation.unwrap_or_default(),
+            },
+            // Tor mode never falls back to a direct request.
+            transport::NetworkProfile::Clearnet => {
+                return Err("Tor is on, but no Tor proxy was found.".to_owned());
+            }
+        }
+    } else {
+        crate::update::Route::Direct
+    };
+    let source = crate::update::Source::for_build(route)?;
+    let found = crate::update::check(&state.handle, &source).await?;
+    let version = found.as_ref().map(|u| u.version.clone());
+    *state.update.lock().await = found;
+    Ok(UpdateView { version })
+}
+
+#[tauri::command]
+pub async fn check_update(state: St<'_>) -> Result<UpdateView, String> {
+    find_update(&state).await
+}
+
+/// Downloads the version the last check found, verifies its signature and
+/// starts its installer. Not while a room is open: on Windows the app exits
+/// when the installer starts.
+#[tauri::command]
+pub async fn install_update(state: St<'_>) -> Result<(), String> {
+    let _one = state.updating.lock().await;
+    if state.inner.lock().await.session.is_some() {
+        return Err("Leave the room first: installing an update restarts the app.".to_owned());
+    }
+    let Some(update) = state.update.lock().await.take() else {
+        return Err("Check for updates first.".to_owned());
+    };
+    crate::update::install(&update).await
 }

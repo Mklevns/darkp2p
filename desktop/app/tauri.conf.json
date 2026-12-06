@@ -93,6 +93,12 @@
           "darkp2p"
         ]
       }
+    },
+    "updater": {
+      "pubkey": "",
+      "endpoints": [],
+      "requireSignedVersion": true,
+      "dangerousInsecureTransportProtocol": true
     }
   }
 }

@@ -388,7 +388,7 @@ async fn run(config: Config, ui: Arc<dyn Ui>, mut rx: mpsc::Receiver<Command>) {
     }
 }
 
-async fn profile(network: Network) -> Result<NetworkProfile, String> {
+pub(crate) async fn profile(network: Network) -> Result<NetworkProfile, String> {
     let socks = match network {
         Network::Clearnet => return Ok(NetworkProfile::Clearnet),
         Network::Tor(Some(addr)) => addr,

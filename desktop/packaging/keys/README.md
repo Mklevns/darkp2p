@@ -10,9 +10,21 @@ Two keys, kept apart (decision D-3 in `docs/improvements/PLAN.md`):
 
 `desktop/packaging/verify.sh` and `scripts/publish-desktop.sh` check
 against these files, and the release workflow refuses to run without
-`updater.pub`. A new key is a reviewed change to this directory. D6 compiles
-`updater.pub` into the app and publishes both keys at
+`updater.pub`. A new key is a reviewed change to this directory.
+`updater.pub` is compiled into the app (`desktop/app/build.rs`): a build
+without it works, and says that it cannot update itself.
+`scripts/publish-desktop.sh` publishes both keys at
 `https://darkp2p.com/downloads/keys/`.
+
+When `release.pub` is added, print its last line (the key) in
+`public/download.html`, in place of the "No desktop release has been signed
+yet" text, and in the root `README.md`: `test/static.test.mjs` fails until
+all three agree.
+
+`onion-host` (optional) is one line: the onion address of the site, such as
+`<56 characters>.onion`. It is compiled into the app too, and in Tor mode the
+updater then asks the onion service instead of reaching darkp2p.com through
+an exit.
 
 ## Making the keys (once)
 

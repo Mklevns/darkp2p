@@ -27,8 +27,15 @@ services:
     # give it "http://" and "https://www." as addresses, so refuse to start.
     environment:
       - DOMAIN=${DOMAIN:?set DOMAIN in .env to the public hostname}
+      # Optional: send the installers of /downloads/v*/ to another host
+      # (README, "Desktop downloads"). Empty: Caddy serves them itself.
+      - DOWNLOADS_UPSTREAM=${DOWNLOADS_UPSTREAM:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Desktop releases, written by scripts/publish-desktop.sh and served
+      # read-only as /downloads/. Port 8081 (the onion listener, see the
+      # Caddyfile) is reachable on the compose network only: never publish it.
+      - ${DOWNLOADS_DIR:-/srv/darkp2p-downloads}:/srv/downloads:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -61,7 +68,9 @@ services:
       - PORT=3000
       - ONION_PORT=3001
       # tor/torrc exports each onion circuit as a PROXY protocol line
-      # (HiddenServiceExportCircuitID haproxy); the two must change together.
+      # (HiddenServiceExportCircuitID haproxy), and Caddy's onion listener
+      # passes it on (proxy_protocol in the Caddyfile); the three must change
+      # together.
       - ONION_PROXY_PROTOCOL=1
     # On SIGTERM the server spreads closing rooms over DRAIN_MS (10 s) and
     # cuts off what is left 5 s later; this covers both.
@@ -93,7 +102,11 @@ services:
     volumes:
       - ./tor/torrc:/etc/tor/torrc:ro
       - tor_data:/var/lib/tor
+    # tor forwards to caddy:8081, which passes everything but /downloads/ on
+    # to darkp2p:3001.
     depends_on:
+      caddy:
+        condition: service_started
       darkp2p:
         condition: service_healthy
     networks:

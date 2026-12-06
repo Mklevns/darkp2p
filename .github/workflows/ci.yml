@@ -67,6 +67,16 @@ jobs:
           docker logs darkp2p-test
           exit 1
 
+      # Phase D6 gate: the Caddyfile in the pinned Caddy image in front of
+      # this image. `caddy validate`, then /downloads/ through the public
+      # and the onion listener (ranges, signatures, hidden paths, the
+      # DOWNLOADS_UPSTREAM redirect) and Caddy's memory under 50 downloads.
+      - name: Desktop downloads through Caddy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+          node scripts/downloads-smoke.mjs darkp2p:ci
+
   # test/browser.test.mjs against a real headless Chromium. Playwright is
   # installed here only; it is not a dependency of the project.
   browser:

@@ -458,6 +458,7 @@ const SITE_PAGES = [
   { path: '/security', file: 'security.html', lastmod: '2026-12-04' },
   { path: '/tor', file: 'tor.html', lastmod: '2026-11-22' },
   { path: '/compare', file: 'compare.html', lastmod: '2026-12-05' },
+  { path: '/download', file: 'download.html', lastmod: '2026-12-06' },
   { path: '/abuse', file: 'abuse.html', lastmod: '2026-11-22' },
 ];
 

@@ -119,6 +119,10 @@ pub struct AppState {
     pub checkout: tokio::sync::Mutex<()>,
     pub tray: AtomicBool,
     chat_ids: AtomicU64,
+    /// The newer version the last check found, until it is installed.
+    pub update: tokio::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    /// Held for a whole check or install: one at a time.
+    pub updating: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -276,6 +280,8 @@ impl AppState {
             checkout: tokio::sync::Mutex::new(()),
             tray: AtomicBool::new(false),
             chat_ids: AtomicU64::new(1),
+            update: tokio::sync::Mutex::new(None),
+            updating: tokio::sync::Mutex::new(()),
         }
     }
 

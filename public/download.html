@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Download DarkP2P for Windows and Linux: Desktop App and Checksums</title>
+  <meta name="description" content="Download the DarkP2P desktop app for Windows and Linux, and verify it: SHA-256 checksums, the minisign release key, SmartScreen and AppImage notes." />
+  <link rel="canonical" href="https://darkp2p.com/download" />
+  <meta name="theme-color" content="#0a0c0e" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="DarkP2P" />
+  <meta property="og:url" content="https://darkp2p.com/download" />
+  <meta property="og:title" content="Download DarkP2P for Windows and Linux: Desktop App and Checksums" />
+  <meta property="og:description" content="Download the DarkP2P desktop app for Windows and Linux, and verify it: SHA-256 checksums, the minisign release key, SmartScreen and AppImage notes." />
+  <meta property="og:image" content="https://darkp2p.com/og-image.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="DarkP2P: encrypted browser-to-browser file transfer. E2E AES-256-GCM, no server storage, works in Tor Browser." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://darkp2p.com/og-image.png" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebPage",
+        "@id": "https://darkp2p.com/download",
+        "url": "https://darkp2p.com/download",
+        "name": "Download DarkP2P for Windows and Linux: Desktop App and Checksums",
+        "description": "Download the DarkP2P desktop app for Windows and Linux, and verify it: SHA-256 checksums, the minisign release key, SmartScreen and AppImage notes.",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@type": "WebSite",
+          "name": "DarkP2P",
+          "url": "https://darkp2p.com/"
+        }
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          {
+            "@type": "ListItem",
+            "position": 1,
+            "name": "DarkP2P",
+            "item": "https://darkp2p.com/"
+          },
+          {
+            "@type": "ListItem",
+            "position": 2,
+            "name": "Download",
+            "item": "https://darkp2p.com/download"
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #0a0c0e;
+      --panel: #111519;
+      --border: #232b32;
+      --accent: #00f0ff;
+      --ok: #05ffa1;
+      --warn: #ff2a6d;
+      --text: #d1d9e0;
+      --muted: #8a97a5;
+    }
+    * {
+      box-sizing: border-box;
+      font-family: 'JetBrains Mono', 'Fira Code', monospace;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 16px;
+      font-size: 0.9rem;
+      line-height: 1.7;
+    }
+    .container {
+      width: 100%;
+      max-width: 820px;
+      margin: 24px auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 28px;
+      box-shadow: 0 0 30px rgba(0, 240, 255, 0.05);
+    }
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      margin-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.8rem;
+    }
+    .brand { color: var(--accent); letter-spacing: 2px; text-decoration: none; }
+    .cta {
+      border: 1px solid var(--accent);
+      color: var(--accent);
+      padding: 6px 12px;
+      text-decoration: none;
+      text-transform: uppercase;
+      font-size: 0.75rem;
+    }
+    .cta:hover { background: var(--accent); color: #000; }
+    h1 { margin: 0 0 6px; font-size: 1.45rem; line-height: 1.3; color: var(--accent); letter-spacing: 1px; }
+    .lede { color: var(--muted); margin: 0 0 22px; }
+    h2 {
+      margin: 34px 0 10px;
+      padding-top: 16px;
+      border-top: 1px dashed var(--border);
+      font-size: 1.02rem;
+      color: var(--accent);
+      letter-spacing: 0.5px;
+    }
+    h3 { margin: 22px 0 6px; font-size: 0.9rem; color: var(--text); }
+    p { margin: 0 0 12px; }
+    ul, ol { margin: 0 0 12px; padding-left: 22px; }
+    li { margin-bottom: 6px; }
+    main a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+    main a:hover { background: var(--accent); color: #000; text-decoration: none; }
+    code {
+      background: #07090b;
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      font-size: 0.85em;
+      color: var(--accent);
+      overflow-wrap: anywhere;
+    }
+    pre {
+      background: #07090b;
+      border: 1px solid var(--border);
+      padding: 12px;
+      margin: 0 0 12px;
+      overflow-x: auto;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      color: var(--accent);
+    }
+    .note {
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      background: rgba(0, 240, 255, 0.03);
+      padding: 10px 14px;
+      margin: 0 0 14px;
+    }
+    .note.warn { border-left-color: var(--warn); background: rgba(255, 42, 109, 0.04); }
+    .table-wrap { overflow-x: auto; margin: 0 0 14px; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.8rem; line-height: 1.5; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+    thead th { color: var(--accent); background: rgba(0, 0, 0, 0.3); white-space: nowrap; }
+    tbody th { color: var(--text); font-weight: normal; background: rgba(0, 0, 0, 0.2); }
+    .yes { color: var(--ok); }
+    .no { color: var(--warn); }
+    .unk { color: var(--muted); font-style: italic; }
+    .small { font-size: 0.78rem; color: var(--muted); }
+    .site-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      margin-top: 34px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 0.78rem;
+    }
+    .site-nav a { color: var(--muted); text-decoration: none; }
+    .site-nav a:hover, .site-nav a[aria-current="page"] { color: var(--accent); }
+    .files { list-style: none; margin: 0 0 12px; padding: 0; }
+    .files li { border: 1px solid var(--border); padding: 8px 12px; margin: 0 0 6px; }
+    .files li.pick { border-left: 3px solid var(--ok); }
+    .files .what { display: block; color: var(--muted); font-size: 0.8rem; }
+    #pick { color: var(--ok); }
+    @media (max-width: 560px) {
+      .container { padding: 18px; margin: 0 auto; }
+      h1 { font-size: 1.2rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="top">
+      <a class="brand" href="/">DARKP2P // DEAD DROP</a>
+      <a class="cta" href="/">Open the app</a>
+    </header>
+
+    <main>
+      <h1>Download the DarkP2P desktop app</h1>
+      <p class="lede">A desktop app for Windows and Linux that joins the same rooms as this site and the Android app. It sends whole folders, writes large files straight to disk, and can run over Tor.</p>
+
+      <h2 id="files">Files</h2>
+      <p id="status">The list of the current release is at <a href="/downloads/">/downloads/</a>. With JavaScript on, this page shows the same files here and marks the one that fits this device.</p>
+      <p id="pick" hidden></p>
+      <ul class="files" id="list" hidden></ul>
+      <p>Every file comes from this address, under <code>/downloads/</code>. On the onion service the links stay on the onion service. Pick one Windows installer, not both: the setup program installs for your user and needs no administrator, and the MSI installs for all users of the machine.</p>
+
+      <h2 id="verify">Check the download before you run it</h2>
+      <p>Each release has a <code>SHA256SUMS.txt</code> that lists the SHA-256 of every file, and a signature of that list, <code>SHA256SUMS.txt.minisig</code>, made with the release key. Checking both shows that the file is the one the maintainer signed, whatever it passed through on the way.</p>
+      <p><strong>1. The checksum.</strong> Download <code>SHA256SUMS.txt</code> into the same folder as the installer.</p>
+      <p>Windows (PowerShell). Compare the result with the line for your file in <code>SHA256SUMS.txt</code>; letter case does not matter:</p>
+      <pre>Get-FileHash .\darkp2p-VERSION-windows-x64-setup.exe -Algorithm SHA256</pre>
+      <p>Linux:</p>
+      <pre>sha256sum -c --ignore-missing SHA256SUMS.txt</pre>
+      <p><strong>2. The signature of the list.</strong> With <a href="/downloads/keys/release.pub">release.pub</a> and <code>SHA256SUMS.txt.minisig</code> in the same folder, and minisign installed:</p>
+      <pre>minisign -Vm SHA256SUMS.txt -p release.pub</pre>
+      <p>minisign must answer "Signature and comment signature verified". A checksum that matches a list whose signature fails proves nothing.</p>
+      <div class="note" id="key">
+        <p><strong>Release key.</strong> No desktop release has been signed yet, so there is no release key to print. When the first release is published, this box and the README of the source repository will show the key, and it will be served at <code>/downloads/keys/release.pub</code>. Compare the two before trusting it.</p>
+      </div>
+      <p>The app's own updater uses a second key, compiled into the app, and checks each installer's signature before it runs it.</p>
+
+      <h2 id="windows">Windows</h2>
+      <p>The installers are not signed with a Windows code-signing certificate yet. When you start one, Windows may show "Windows protected your PC" (Microsoft Defender SmartScreen). After the checksum and the signature above have passed, choose "More info", then "Run anyway". If they did not pass, delete the file.</p>
+      <p>Both installers download Microsoft's WebView2 runtime if the machine does not have it; Windows 11 and current Windows 10 already do.</p>
+
+      <h2 id="linux">Linux</h2>
+      <p>The AppImage runs on most distributions from a glibc of Ubuntu 22.04's age on. Make it executable, then start it:</p>
+      <pre>chmod +x darkp2p-VERSION-linux-x86_64.AppImage
+./darkp2p-VERSION-linux-x86_64.AppImage</pre>
+      <p>If the system has no FUSE, add <code>--appimage-extract-and-run</code>.</p>
+      <p>Debian and Ubuntu, then Fedora:</p>
+      <pre>sudo apt install ./darkp2p-VERSION-linux-amd64.deb
+sudo dnf install ./darkp2p-VERSION-linux-x86_64.rpm</pre>
+      <p>The <code>PKGBUILD</code> is a template for Arch Linux that installs from the <code>.deb</code> and pins its SHA-256.</p>
+
+      <h2 id="updates">Updates</h2>
+      <p>The app looks for a new version only when you ask it to, unless you turn on the check at startup. The check is one request for <code>/downloads/latest.json</code>, the same for everyone: it carries no version, system or identifier. In Tor mode it goes through Tor. The app refuses an update that is older than itself or whose signature does not verify.</p>
+
+      <h2 id="more">Read next</h2>
+      <ul>
+        <li><a href="/security">Security and threat model</a>.</li>
+        <li><a href="/tor">Using DarkP2P over Tor</a>.</li>
+      </ul>
+    </main>
+
+    <nav class="site-nav" aria-label="Site">
+      <a href="/">Home</a>
+      <a href="/how-it-works">How it works</a>
+      <a href="/security">Security</a>
+      <a href="/tor">Tor</a>
+      <a href="/compare">Compare</a>
+      <a href="/download" aria-current="page">Download</a>
+      <a href="/abuse">Abuse</a>
+      <a href="https://github.com/Mklevns/darkp2p" rel="noopener noreferrer">Source</a>
+    </nav>
+  </div>
+  <script>
+  // Lists the current release from /downloads/latest.json. Only the version
+  // is taken from it: every link is built here from the fixed file names, so
+  // the files always come from this origin. The guess at the system stays in
+  // this page; nothing about it is sent anywhere.
+  (async () => {
+    const status = document.getElementById('status');
+    const list = document.getElementById('list');
+    const pick = document.getElementById('pick');
+    let version;
+    try {
+      const res = await fetch('/downloads/latest.json', { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+      if (res.status === 404) {
+        status.textContent = 'No desktop release has been published here yet.';
+        return;
+      }
+      if (!res.ok) throw new Error('status');
+      version = (await res.json()).version;
+      if (typeof version !== 'string' || !/^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(version)) throw new Error('version');
+    } catch {
+      return; // The static text and the /downloads/ link stay.
+    }
+    const files = [
+      ['windows', `darkp2p-${version}-windows-x64-setup.exe`, 'Windows 10 and 11, 64-bit: setup program for your user'],
+      ['', `darkp2p-${version}-windows-x64.msi`, 'Windows 10 and 11, 64-bit: MSI for all users (administrator)'],
+      ['linux', `darkp2p-${version}-linux-x86_64.AppImage`, 'Linux x86-64: AppImage, no installation'],
+      ['', `darkp2p-${version}-linux-amd64.deb`, 'Debian and Ubuntu: .deb package'],
+      ['', `darkp2p-${version}-linux-x86_64.rpm`, 'Fedora and openSUSE: .rpm package'],
+      ['', `darkp2p-${version}-PKGBUILD`, 'Arch Linux: PKGBUILD template'],
+      ['', 'SHA256SUMS.txt', 'SHA-256 of every file'],
+      ['', 'SHA256SUMS.txt.minisig', 'Signature of SHA256SUMS.txt, by the release key'],
+    ];
+    const data = navigator.userAgentData;
+    const hint = `${(data && data.platform) || ''} ${navigator.userAgent || ''}`;
+    const system = /android|iphone|ipad|cros/i.test(hint) ? 'other'
+      : /windows|win32|win64/i.test(hint) ? 'windows'
+        : /linux|x11/i.test(hint) ? 'linux'
+          : 'other';
+    for (const [fits, name, what] of files) {
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = `/downloads/v${version}/${name}`;
+      a.textContent = name;
+      const span = document.createElement('span');
+      span.className = 'what';
+      span.textContent = what;
+      li.append(a, span);
+      if (fits && fits === system) {
+        li.className = 'pick';
+        pick.textContent = `This looks like ${system === 'windows' ? 'Windows' : 'Linux'}: ${name} is the usual choice. The guess is made in this page and may be wrong.`;
+        pick.hidden = false;
+      }
+      list.append(li);
+    }
+    if (system === 'other') {
+      pick.textContent = 'There is no desktop build for this system. The files below are for Windows and Linux.';
+      pick.hidden = false;
+    }
+    for (const el of document.querySelectorAll('pre')) {
+      el.textContent = el.textContent.split('VERSION').join(version);
+    }
+    status.textContent = `Version ${version}.`;
+    list.hidden = false;
+  })();
+  </script>
+</body>
+</html>
