@@ -135,6 +135,64 @@ class ChatTest {
 
     }
 
+    /** The nonce in the hello [p] sent, and the role it sent it in. */
+    private fun helloOf(p: Peer): Pair<Role, ByteArray> {
+        val room = RoomKey(key)
+        for (bytes in p.effectsOf<RoomEffect.SendFrame>().map { it.bytes }) for (role in Role.entries) {
+            val decoded = try {
+                FrameCodec.decode(bytes, role) { id, type, _ -> if (type == FrameType.HELLO) FrameKeys.hello(room, id) else throw FrameError.Stale() }
+            } catch (e: FrameError) {
+                continue
+            }
+            val nonce = (Ctrl.decode(decoded.payload) as? Ctrl.Hello)?.nonce ?: continue
+            return role to Base64Url.decode(nonce)!!
+        }
+        error("no hello")
+    }
+
+    @Test
+    fun `a malformed frame on the chat stream is refused and an incoming file still arrives`() {
+        val (world, a, b) = pair(a = relay)
+        a.chat(1, "one"); world.run()
+        assertEquals(listOf("one"), b.chatReceived)
+
+        // What a itself could send: frames under the session's key for its chat stream.
+        val room = RoomKey(key)
+        val (roleA, nonceA) = helloOf(a)
+        val nonceB = helloOf(b).second
+        val session = if (roleA == Role.INITIATOR) SessionNonces(nonceA, nonceB) else SessionNonces(nonceB, nonceA)
+        val stream = a.effectsOf<RoomEffect.SendFrame>().firstNotNullOf { sent ->
+            val decoded = try {
+                FrameCodec.decode(sent.bytes, roleA) { id, type, _ -> if (type == FrameType.HELLO) throw FrameError.Stale() else FrameKeys.transfer(room, id, session) }
+            } catch (e: FrameError) {
+                return@firstNotNullOf null
+            }
+            decoded.transferId.takeIf { Ctrl.decode(decoded.payload) is Ctrl.Chat }
+        }
+        val streamKey = FrameKeys.transfer(room, stream, session)
+
+        val data = ByteArray(300 * 16_000 + 9) { (it * 31).toByte() }
+        a.send("f", data); world.run(limit = 150)
+        assertTrue(b.received.isNotEmpty() && b.committed.isEmpty()) // mid-transfer
+
+        val ref = ChannelRef(ChannelKind.WS_RELAY, world.server.conns.first { it.peer === b }.socket)
+        val malformed = listOf("7", "{\"type\":\"chat\"", "null", "\"chat\"", "").map { it.toByteArray() } + byteArrayOf(0xff.toByte())
+        for (payload in malformed) {
+            b.apply(b.machine.handle(RoomInput.Frame(ref, FrameCodec.encode(FrameType.CTRL, roleA, stream, 1, payload, streamKey, ByteArray(12) { 9 }))))
+        }
+        // b reads them once the write it is waiting for has finished.
+        world.run(limit = 20)
+        assertEquals(malformed.size, b.notices.count { it.notice == Notice.CHAT_FRAME_REFUSED })
+        assertTrue(b.received.isNotEmpty() && b.committed.isEmpty()) // still receiving
+
+        // The stream goes on from the same frame number, and so does the file.
+        a.chat(2, "two"); world.run()
+        assertEquals(listOf("one", "two"), b.chatReceived)
+        assertEquals(listOf(1L, 2L), a.chatDelivered)
+        assertTrue(data.contentEquals(b.committed.single()))
+        assertFalse(b.has(Notice.RECEIVE_ABORTED))
+    }
+
     @Test
     fun `a dropped message stops the stream instead of showing later ones out of sequence`() {
         val (world, a, b) = pair(a = relay)

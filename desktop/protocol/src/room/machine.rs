@@ -2013,6 +2013,15 @@ impl<E: RoomEnv> RoomMachine<E> {
         }
 
         if frame.frame_type == FrameType::Ctrl {
+            // A later frame of the peer's chat stream. One that does not decode is
+            // refused like any other chat violation: it never ends a file transfer.
+            if frame.seq != 0 && self.peer_chat_id == Some(frame.transfer_id) {
+                match Ctrl::decode(&frame.payload) {
+                    Ok(msg) => self.on_chat_frame(frame.transfer_id, frame.seq, &msg),
+                    Err(_) => self.notify(Notice::ChatFrameRefused, None),
+                }
+                return Ok(());
+            }
             let msg = Ctrl::decode(&frame.payload)?;
             if frame.seq == 0 {
                 self.remember_transfer_id(frame.transfer_id);
@@ -2034,10 +2043,6 @@ impl<E: RoomEnv> RoomMachine<E> {
                     Ctrl::Meta(raw) => Ok(self.on_incoming_meta(frame.transfer_id, raw)?),
                     _ => Err(ProtocolError::integrity("Unexpected control frame").into()),
                 };
-            }
-            if self.peer_chat_id == Some(frame.transfer_id) {
-                self.on_chat_frame(frame.transfer_id, frame.seq, &msg);
-                return Ok(());
             }
             if !self.rx.as_ref().is_some_and(|r| r.id == frame.transfer_id) {
                 return Err(
