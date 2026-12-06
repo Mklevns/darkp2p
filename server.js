@@ -360,7 +360,7 @@ const STUN_SERVERS = STUN_URLS
 // 'unsafe-inline'. JSON-LD and other data blocks are not executed and need no hash.
 function inlineScriptHashes(html) {
   const hashes = [];
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
   let match;
   while ((match = re.exec(html)) !== null) {
     const attrs = match[1];

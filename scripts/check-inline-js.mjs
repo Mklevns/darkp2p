@@ -14,7 +14,7 @@ const PAGES = ['index.html', 'download.html'];
 function inlineScripts(name) {
   const html = readFileSync(join(root, 'public', name), 'utf8');
   const blocks = [];
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
   let match;
   while ((match = re.exec(html)) !== null) {
     const attrs = match[1];
