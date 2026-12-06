@@ -541,7 +541,13 @@ ONION_HOST=<address>.onion scripts/publish-desktop.sh desktop-X.Y.Z <user>@<serv
 
 The script verifies every signature and checksum against the keys pinned in the repository, uploads into a staging directory, renames it to `vX.Y.Z`, and switches `latest.json` last, so a failed upload is never offered. It keeps the newest two versions. Leave `ONION_HOST` out when there is no onion service.
 
-**Checking a download.** `/download` explains it for users. In short: `sha256sum -c --ignore-missing SHA256SUMS.txt` (or `Get-FileHash` on Windows), then `minisign -Vm SHA256SUMS.txt -p release.pub`. The release key is printed on `/download` and here once the first release is signed; a test keeps both equal to `desktop/packaging/keys/release.pub`.
+**Checking a download.** `/download` explains it for users. In short: `sha256sum -c --ignore-missing SHA256SUMS.txt` (or `Get-FileHash` on Windows), then `minisign -Vm SHA256SUMS.txt -p release.pub`. The release key (minisign, key ID 9F7B8A08CD41F75E), also printed on `/download`:
+
+```
+RWRe90HNCIp7n9JTcNElPV7u+obhSPsdHPu+JAEiCAZTTo/uj3oNvjsv
+```
+
+A test keeps both equal to `desktop/packaging/keys/release.pub`.
 
 **Updates in the app.** The app asks for `/downloads/latest.json` only when the user asks, or at startup if they turned that on. The request carries no version, system or identifier. In Tor mode it goes through the Tor SOCKS proxy by name, to the onion service when the build has its address (`desktop/packaging/keys/onion-host`). The app installs only a newer version whose installer verifies against the updater key compiled into it, with the version inside the signed comment, from this version's own path under `/downloads/` on the host the manifest came from.
 
