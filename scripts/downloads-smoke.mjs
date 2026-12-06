@@ -149,7 +149,7 @@ function get(path, { circuit, headers = {} } = {}) {
       path,
       headers: { Host: onion ? ONION : 'localhost', ...headers },
       servername: 'localhost',
-      rejectUnauthorized: false,
+      ca: onion ? undefined : caddyRoot,
       agent: false,
       createConnection: onion ? () => circuitSocket(circuit) : undefined,
     }, (res) => {
@@ -163,9 +163,20 @@ function get(path, { circuit, headers = {} } = {}) {
   });
 }
 
+// Caddy signs `localhost` with its own local authority; its root
+// certificate is read from the container, so TLS is verified here too.
+let caddyRoot;
+function readCaddyRoot() {
+  const r = run('docker', ['exec', `${tag}-caddy`, 'cat', '/data/caddy/pki/authorities/local/root.crt'], { allowFail: true });
+  return r.status === 0 && r.stdout.includes('BEGIN CERTIFICATE') ? r.stdout : undefined;
+}
+
 async function waitUp() {
+  caddyRoot = undefined;
   for (let i = 0; i < 60; i += 1) {
     try {
+      caddyRoot ??= readCaddyRoot();
+      if (!caddyRoot) throw new Error('no root certificate yet');
       const res = await get('/health');
       if (res.status === 200) return;
     } catch { /* not up yet */ }

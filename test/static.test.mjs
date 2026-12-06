@@ -249,13 +249,17 @@ test('/download: one inline script, links built from the version only, key text 
   const res = await get('/download');
   const html = await res.text();
   const csp = res.headers.get('content-security-policy');
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  // Every script element that is not JSON-LD, however its tags are written.
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)]
+    .filter((m) => !/application\/ld\+json/i.test(m[1]));
   assert.equal(scripts.length, 1);
-  const hash = createHash('sha256').update(scripts[0], 'utf8').digest('base64');
-  assert.match(csp, new RegExp(`script-src 'sha256-${hash.replace(/[+/=]/g, '\\$&')}'(;|$)`), csp);
+  assert.equal(scripts[0][1], '', 'the script tag has no attributes');
+  const hash = createHash('sha256').update(scripts[0][2], 'utf8').digest('base64');
+  const directives = csp.split(';').map((d) => d.trim());
+  assert.ok(directives.includes(`script-src 'sha256-${hash}'`), csp);
   assert.ok(!csp.includes('unsafe-eval') && !/script-src[^;]*unsafe-inline/.test(csp), csp);
 
-  const js = scripts[0];
+  const js = scripts[0][2];
   // One request, to this origin, the same for every visitor.
   assert.deepEqual([...js.matchAll(/fetch\(([^,)]+)/g)].map((m) => m[1]), ["'/downloads/latest.json'"]);
   assert.ok(!/XMLHttpRequest|sendBeacon|WebSocket|EventSource|\.src\s*=|document\.cookie|localStorage|sessionStorage|innerHTML/.test(js));
