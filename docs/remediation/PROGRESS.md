@@ -898,3 +898,22 @@ Phases 1 and 2 are on `main`. Phases 3–5 are in PR #8 (`claude/awesome-albatta
 - **Tests:** `test/static.test.mjs` (1): `/` carries the notice and placeholder on the main and onion listeners. `test/sharelink.test.mjs` (3): link shown and reason logged without `crypto.subtle`, and without `WebSocket`; an uncaught error is logged once. The harness gained `noSubtle`, `noWebSocket` and a recording `window.addEventListener`.
 - **Gate:** `npm run check` PASS; `npm test` 176/176 PASS, 0 skipped. Checked in Chromium: normal load, JavaScript off, no `crypto.subtle`, no `WebSocket`.
 - **Not verified:** not tried in Tor Browser itself. Whether its "Safer" level also disables JavaScript on the `http://` onion address is unknown.
+
+## Android and desktop
+
+Changes that touch the Android client (`android/`) or the desktop client (`desktop/`), alone or together with the page. The gates here are the three npm gates above plus the cargo gates in `desktop/` and Gradle in `android/`.
+
+### A malformed frame on the peer's chat stream is refused, not fatal (2026-12-06)
+- **Source:** reviewer comment on Mklevns/darkp2p PR #39, left unchanged there to keep the three clients alike.
+- **Files changed:** `public/index.html`, `android/protocol/src/main/kotlin/com/darkp2p/protocol/RoomMachine.kt`, `desktop/protocol/src/room/machine.rs`; tests in `test/caps.test.mjs`, `android/protocol/src/test/kotlin/com/darkp2p/protocol/ChatTest.kt`, `desktop/protocol/tests/chat.rs`. `server.js` and `test/vectors/` are unchanged.
+- **Cause:** all three clients decoded a CTRL frame's JSON payload before checking whether the frame belonged to the peer's known chat stream. An authenticated frame on that stream whose payload is not a control message (`7`, invalid JSON) raised an integrity error, and the inbound drain aborted any active incoming file. Only the authenticated peer can send such a frame, so this is robustness, not a security hole.
+- **Fix:** a CTRL frame with seq != 0 on the known peer chat stream is recognised before its payload is decoded. If the payload does not decode, the existing refusal is raised and nothing else happens: the page's "A chat frame was refused" log line, Android `Notice.CHAT_FRAME_REFUSED`, desktop `Notice::ChatFrameRefused`. The seq == 0 path and every other path are unchanged. On the page the log line moved into `refuseChatFrame()`; its text is the same.
+- **Tests:** one per client. A file is on its way in when the peer sends authenticated chat-stream frames with payloads `7`, truncated JSON, `null`, a bare string and an empty payload (plus invalid UTF-8 on Android and desktop). Each is refused, the chat stream goes on from the same frame number, and the file arrives intact.
+- **Check against the old code:** each new test fails with the previous source of its client and passes with the fix.
+- **Vectors:** neither `v3.json` nor `android-v3.json` covers this case (the receive traces exercise the transfer state machine, not the frame dispatcher), so neither was regenerated.
+- **Gate:**
+  - Web: `npm run check` PASS; `npm test` 273/273 PASS, 0 skipped; `npm run check:compose` PASS.
+  - Desktop: `cargo fmt --all --check` PASS; `cargo clippy --workspace --all-targets --locked -- -D warnings` PASS; `cargo test --workspace --locked` PASS.
+  - Android: `./gradlew :protocol:check` PASS; `./gradlew :testing:check` PASS.
+- **SKIPPED (tool unavailable):** `./gradlew check :app:assembleFullDebug`. The container has no Android SDK, so `app`, `service`, `storage` and `transport` were not built or tested. The Android change is confined to `:protocol`.
+- **Notes:** the desktop gates needed the GTK/WebKit packages that `.github/workflows/desktop.yml` installs.
