@@ -73,7 +73,7 @@ test('darkp2p environment: interpolates nothing, only fixed non-secret values', 
   assert.deepEqual(env, { PORT: '3000', ONION_PORT: '3001', ONION_PROXY_PROTOCOL: '1' });
 });
 
-test('caddy keeps DOMAIN; tor forwards to the onion listener', { skip }, () => {
+test('caddy keeps DOMAIN; tor forwards to caddy, which passes the circuit on to the onion listener', { skip }, () => {
   const cfg = renderCompose(fixtureText);
   assert.equal(cfg.services.caddy.environment.DOMAIN, fixture.DOMAIN);
   const tor = cfg.services.tor;
@@ -85,11 +85,39 @@ test('caddy keeps DOMAIN; tor forwards to the onion listener', { skip }, () => {
   const torrc = readFileSync(join(ROOT, 'tor', 'torrc'), 'utf8');
   const lines = torrc.split('\n').map((l) => l.trim());
   for (const want of ['SocksPort 0', 'HiddenServiceDir /var/lib/tor/hidden_service/',
-    'HiddenServicePort 80 darkp2p:3001', 'HiddenServiceMaxStreams 256',
+    'HiddenServicePort 80 caddy:8081', 'HiddenServiceMaxStreams 256',
     'HiddenServiceMaxStreamsCloseCircuit 1', 'HiddenServiceExportCircuitID haproxy']) {
     assert.ok(lines.includes(want), `torrc missing: ${want}`);
   }
-  assert.doesNotMatch(torrc, /darkp2p:3000/);
+  assert.ok(!lines.some((l) => !l.startsWith('#') && /darkp2p:300[01]/.test(l)), 'tor must reach darkp2p through caddy only');
+  // Caddy's onion listener: PROXY line required in, passed on out, one
+  // upstream connection per request, never published.
+  const caddyfile = readFileSync(join(ROOT, 'Caddyfile'), 'utf8');
+  const onionOpts = /servers :8081 \{[\s\S]*?\n {4}\}\n/.exec(caddyfile)?.[0] ?? '';
+  assert.match(onionOpts, /proxy_protocol \{\s+timeout 5s\s+fallback_policy require\s+\}/);
+  assert.doesNotMatch(onionOpts, /\ballow\b/);
+  const onionSite = /\nhttp:\/\/:8081 \{[\s\S]*?\n\}\n/.exec(caddyfile)?.[0] ?? '';
+  assert.match(onionSite, /reverse_proxy darkp2p:3001 \{[\s\S]*transport http \{\s+proxy_protocol v1\s+keepalive off\s+\}/);
+  assert.doesNotMatch(onionSite, /redir|DOWNLOADS_UPSTREAM|darkp2p:3000/);
+  assert.doesNotMatch(caddyfile, /trusted_proxies|\blog\b|browse/);
+  assert.ok(!(cfg.services.caddy.ports || []).some((p) => String(p.target) === '8081' || String(p.published) === '8081'));
+  assert.ok(cfg.services.tor.depends_on.caddy, 'tor must start after caddy');
+  const dl = cfg.services.caddy.volumes.find((v) => v.target === '/srv/downloads');
+  assert.equal(dl?.read_only, true);
+  assert.equal(dl.source, '/srv/darkp2p-downloads');
+  assert.equal(cfg.services.caddy.environment.DOWNLOADS_UPSTREAM, '');
+  // DOWNLOADS_UPSTREAM moves the installers only; what they are checked
+  // against stays here. (The pattern is plain enough to read the same in JS.)
+  const dlRe = new RegExp(/\n\s*path_regexp dl (\S+)\n/.exec(caddyfile)?.[1] ?? '^$');
+  for (const name of ['windows-x64-setup.exe', 'windows-x64.msi', 'linux-x86_64.AppImage', 'linux-amd64.deb', 'linux-x86_64.rpm']) {
+    assert.match(`/downloads/v1.2.3/darkp2p-1.2.3-${name}`, dlRe, name);
+  }
+  for (const name of ['linux-x86_64.AppImage.sig', 'windows-x64.msi.sig', 'PKGBUILD']) {
+    assert.doesNotMatch(`/downloads/v1.2.3/darkp2p-1.2.3-${name}`, dlRe, name);
+  }
+  for (const path of ['/downloads/v1.2.3/SHA256SUMS.txt', '/downloads/v1.2.3/SHA256SUMS.txt.minisig', '/downloads/latest.json']) {
+    assert.doesNotMatch(path, dlRe, path);
+  }
   // tor sends the PROXY line only if darkp2p expects it, and the other way round.
   assert.equal(cfg.services.darkp2p.environment.ONION_PROXY_PROTOCOL, '1');
   // Long enough for the drain (DRAIN_MS 10 s + 5 s).

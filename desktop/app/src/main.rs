@@ -14,6 +14,7 @@ mod settings;
 mod speed;
 mod state;
 mod tray;
+mod update;
 mod wording;
 
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use os_integration::deeplink::{self, Launch, LaunchError};
-use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
+use tauri::{DragDropEvent, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 use crate::state::AppState;
@@ -83,6 +84,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::new_room,
@@ -106,6 +108,8 @@ fn main() {
             commands::clear_token,
             commands::pro_checkout,
             commands::set_file_manager,
+            commands::check_update,
+            commands::install_update,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -146,6 +150,24 @@ fn main() {
             let args: Vec<String> = std::env::args().skip(1).collect();
             hand_over(&handle, args, std::env::current_dir().ok());
             tauri::async_runtime::spawn(state.clone().claim_poller());
+            // Only when the user turned it on. A found version is announced,
+            // never installed on its own; a failed check stays quiet.
+            let updates = state.clone();
+            tauri::async_runtime::spawn(async move {
+                let wanted = updates.inner.lock().await.settings.update_check;
+                if !wanted || !update::available() {
+                    return;
+                }
+                if let Ok(commands::UpdateView { version: Some(v) }) =
+                    commands::find_update(&updates).await
+                {
+                    updates.ui().log_line(
+                        format!("darkp2p {v} is available. Install it from Settings."),
+                        "ok",
+                    );
+                    let _ = updates.handle.emit("update", v);
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -373,7 +373,12 @@
     $('fileManagerToggle').checked = state.fileManager;
     $('serverInput').value = settings.server;
     $('socksPort').value = settings.socksPort ? String(settings.socksPort) : '';
-    $('versionNote').textContent = 'darkp2p ' + state.version + (state.tray ? '' : ' • no tray on this desktop: keep the window open during transfers');
+    $('updateBox').hidden = !state.updates;
+    $('updateCheckToggle').checked = settings.updateCheck;
+    $('updateAsk').hidden = !state.updates || settings.updateAsked;
+    // A version the startup check found before this window was listening.
+    if (state.availableUpdate && $('installUpdateBtn').hidden) showUpdate(state.availableUpdate);
+    $('versionNote').textContent = 'darkp2p ' + state.version + (state.updates ? '' : ' • this build does not update itself') + (state.tray ? '' : ' • no tray on this desktop: keep the window open during transfers');
     if (!room) {
       $('hideIpToggle').checked = settings.hideIp;
       $('forceWsRelay').checked = settings.forceRelay;
@@ -401,6 +406,49 @@
     }
     patch({ server: $('serverInput').value, socksPort: n });
   });
+  // ---- updates ----
+
+  function showUpdate(version) {
+    $('installUpdateBtn').hidden = !version;
+    $('installUpdateBtn').textContent = version ? 'Install ' + version : 'Install';
+    $('updateNote').textContent = version
+      ? 'darkp2p ' + version + ' is available. Its signature is checked before it is installed.'
+      : 'This is the newest version.';
+  }
+
+  $('updateCheckToggle').addEventListener('change', (e) => patch({ updateCheck: e.target.checked, updateAsked: true }));
+  $('updateAskYes').addEventListener('click', () => patch({ updateCheck: true, updateAsked: true }));
+  $('updateAskNo').addEventListener('click', () => patch({ updateCheck: false, updateAsked: true }));
+  $('checkUpdateBtn').addEventListener('click', async () => {
+    $('checkUpdateBtn').disabled = true;
+    $('updateNote').textContent = 'Checking…';
+    try {
+      showUpdate((await call('check_update')).version);
+    } catch (e) {
+      $('installUpdateBtn').hidden = true;
+      $('updateNote').textContent = String(e);
+    }
+    $('checkUpdateBtn').disabled = false;
+  });
+  $('installUpdateBtn').addEventListener('click', async () => {
+    $('installUpdateBtn').disabled = true;
+    $('checkUpdateBtn').disabled = true;
+    $('updateNote').textContent = 'Downloading and checking the update…';
+    try {
+      await call('install_update');
+      $('installUpdateBtn').hidden = true;
+      $('updateNote').textContent = 'The update is installed. Close darkp2p and start it again to use it.';
+    } catch (e) {
+      // The site may offer another version now; the app keeps that one.
+      const next = (await refreshState().catch(() => ({}))).availableUpdate;
+      showUpdate(next);
+      $('installUpdateBtn').hidden = !next;
+      $('updateNote').textContent = String(e);
+    }
+    $('installUpdateBtn').disabled = false;
+    $('checkUpdateBtn').disabled = false;
+  });
+
   $('chooseDirBtn').addEventListener('click', async () => {
     quiet(call('choose_download_dir').then(refresh));
   });
@@ -434,6 +482,7 @@
 
   listen('room', (e) => renderRoom(e.payload));
   listen('log', (e) => log(e.payload.text, e.payload.class));
+  listen('update', (e) => showUpdate(String(e.payload)));
   listen('chat', (e) => {
     const c = e.payload;
     if (c.kind === 'received') {

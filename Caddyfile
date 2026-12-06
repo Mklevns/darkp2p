@@ -4,6 +4,56 @@
             read_header 10s
         }
     }
+    # The onion listener (see the http://:8081 site below). tor puts a PROXY
+    # protocol v1 line naming the circuit before each connection
+    # (HiddenServiceExportCircuitID in tor/torrc). A connection without that
+    # line is dropped. No `allow` list here: listing tor's address would make
+    # the line optional for it.
+    servers :8081 {
+        timeouts {
+            read_header 10s
+        }
+        listener_wrappers {
+            proxy_protocol {
+                timeout 5s
+                fallback_policy require
+            }
+        }
+    }
+}
+
+# Desktop releases (docs/improvements/PLAN.md, D.3): plain files from the
+# read-only mount at /srv/downloads, which scripts/publish-desktop.sh fills.
+# Node never streams an installer. No directory listings; /downloads/ is the
+# index.html the publish script writes. Names that start with a dot are the
+# publish script's lock and staging area, and are never served.
+(downloads) {
+    @downloads path /downloads /downloads/*
+    handle @downloads {
+        @dotfile path */.*
+        respond @dotfile 404
+
+        header {
+            X-Content-Type-Options nosniff
+            Referrer-Policy no-referrer
+            Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+            # Unless set below: the manifest and the list are checked each time.
+            ?Cache-Control no-cache
+        }
+        # A published version directory never changes.
+        @version path_regexp ^/downloads/v[0-9]+\.[0-9]+\.[0-9]+/
+        header @version Cache-Control "public, max-age=86400"
+        # Types the image's table may not know, fixed so that nothing is sniffed.
+        @installer path *.exe *.msi *.deb *.rpm *.AppImage
+        header @installer Content-Type application/octet-stream
+        @text path *.sig *.minisig *.pub *.asc *-PKGBUILD
+        header @text Content-Type "text/plain; charset=utf-8"
+
+        root * /srv
+        file_server {
+            hide .*
+        }
+    }
 }
 
 # Port 80 is left to Caddy's automatic HTTP->HTTPS redirect and its ACME
@@ -20,7 +70,53 @@ www.{$DOMAIN} {
     request_body /webhook/nowpayments {
         max_size 64KB
     }
-    reverse_proxy darkp2p:3000 {
-        stream_close_delay 5m
+
+    # With DOWNLOADS_UPSTREAM set (an https URL with no trailing slash, such
+    # as https://github.com/<owner>/<repo>/releases/download), the installers
+    # of a version are redirected there. Only the installers: latest.json,
+    # SHA256SUMS.txt, every signature, the PKGBUILD and the keys always come
+    # from here.
+    @downloads_upstream {
+        path_regexp dl ^/downloads/v([0-9]+\.[0-9]+\.[0-9]+)/(darkp2p-[A-Za-z0-9._-]+\.(exe|msi|AppImage|deb|rpm))$
+        expression `"{$DOWNLOADS_UPSTREAM:}" != ""`
+    }
+    redir @downloads_upstream {$DOWNLOADS_UPSTREAM:}/desktop-v{re.dl.1}/{re.dl.2} 302
+
+    import downloads
+    handle {
+        reverse_proxy darkp2p:3000 {
+            stream_close_delay 5m
+        }
+    }
+}
+
+# The onion service: tor forwards here (tor/torrc), on the compose network
+# only; the port is not published. Downloads are served from disk, never
+# redirected, so onion visitors stay on the onion service. Everything else
+# goes to darkp2p's onion listener with a PROXY line of its own that carries
+# the circuit on, one connection per request, so darkp2p limits each circuit
+# exactly as when tor reached it directly.
+http://:8081 {
+    header -Server
+
+    # The updater manifest with onion URLs, when the publish script wrote one.
+    @onion_manifest {
+        path /downloads/latest.json
+        file {
+            root /srv
+            try_files /downloads/latest.onion.json
+        }
+    }
+    rewrite @onion_manifest /downloads/latest.onion.json
+
+    import downloads
+    handle {
+        reverse_proxy darkp2p:3001 {
+            stream_close_delay 5m
+            transport http {
+                proxy_protocol v1
+                keepalive off
+            }
+        }
     }
 }

@@ -142,6 +142,14 @@
       </div>
     </details>
 
+    <div class="box" id="updateAsk" hidden>
+      <div class="label">UPDATES:</div>
+      <p class="note">darkp2p looks for a new version only when you ask it to. It can also look each time it starts: one request to darkp2p.com that says nothing about this device, through Tor in Tor mode. Nothing is installed without asking.</p>
+      <div class="row">
+        <button type="button" id="updateAskYes">Look at startup</button>
+        <button type="button" id="updateAskNo">Only when I ask</button>
+      </div>
+    </div>
     <details class="box">
       <summary>SETTINGS</summary>
       <div class="row">
@@ -169,6 +177,17 @@
         <input type="text" id="serverInput" aria-label="Server" autocomplete="off" />
         <input type="text" id="socksPort" aria-label="Tor SOCKS port" inputmode="numeric" placeholder="Tor port (9050/9150)" class="short" />
         <button type="button" id="saveServerBtn">Save</button>
+      </div>
+      <div id="updateBox" hidden>
+        <label class="toggle-row">
+          <input type="checkbox" id="updateCheckToggle" />
+          Look for a new version when the app starts (one request to darkp2p.com, through Tor in Tor mode)
+        </label>
+        <div class="row">
+          <button type="button" id="checkUpdateBtn">Check for updates</button>
+          <button type="button" id="installUpdateBtn" hidden>Install</button>
+        </div>
+        <div class="note" id="updateNote" role="status"></div>
       </div>
       <div class="note" id="versionNote"></div>
     </details>

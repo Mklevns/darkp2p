@@ -1,13 +1,16 @@
 // Static pages, assets and crawl files: routing, headers and page hygiene.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer, freePort } from './helpers/server.mjs';
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const PAGES = ['/', '/how-it-works', '/security', '/tor', '/compare', '/abuse'];
+const PAGES = ['/', '/how-it-works', '/security', '/tor', '/compare', '/download', '/abuse'];
+// Pages that run a script: the app, and the download page's file list.
+const SCRIPTED = ['/', '/download'];
 const ONION = `${'a'.repeat(56)}.onion`;
 // The only other-origin URLs a page may mention: the source link, and on the
 // app page the sponsored VPN link. Vocabulary URLs (schema.org) are not links.
@@ -114,13 +117,13 @@ test('FAQPage JSON-LD on / matches the visible FAQ exactly', async () => {
   );
 });
 
-test('content pages run no script and load nothing from another origin', async () => {
+test('content pages run no script (the download page: one hashed script) and load nothing from another origin', async () => {
   for (const path of PAGES) {
     const res = await get(path);
     const html = await res.text();
     const csp = res.headers.get('content-security-policy');
     assert.ok(csp.includes("default-src 'none'") && csp.includes("img-src 'self'"), `${path}: ${csp}`);
-    if (path !== '/') {
+    if (!SCRIPTED.includes(path)) {
       assert.ok(csp.includes("script-src 'none'"), `${path}: ${csp}`);
       assert.ok(!/<script(?![^>]*type="application\/ld\+json")/.test(html), `${path}: executable script`);
     }
@@ -240,6 +243,51 @@ test('robots.txt allows the site and disallows the API, webhook and health paths
     'Disallow: /health',
     'Sitemap: https://test.local/sitemap.xml',
   ]);
+});
+
+test('/download: one inline script, links built from the version only, key text tied to the pinned key', async () => {
+  const res = await get('/download');
+  const html = await res.text();
+  const csp = res.headers.get('content-security-policy');
+  // Every script element that is not JSON-LD, however its tags are written.
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi)]
+    .filter((m) => !/application\/ld\+json/i.test(m[1]));
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0][1], '', 'the script tag has no attributes');
+  const hash = createHash('sha256').update(scripts[0][2], 'utf8').digest('base64');
+  const directives = csp.split(';').map((d) => d.trim());
+  assert.ok(directives.includes(`script-src 'sha256-${hash}'`), csp);
+  assert.ok(!csp.includes('unsafe-eval') && !/script-src[^;]*unsafe-inline/.test(csp), csp);
+
+  const js = scripts[0][2];
+  // One request, to this origin, the same for every visitor.
+  assert.deepEqual([...js.matchAll(/fetch\(([^,)]+)/g)].map((m) => m[1]), ["'/downloads/latest.json'"]);
+  assert.ok(!/XMLHttpRequest|sendBeacon|WebSocket|EventSource|\.src\s*=|document\.cookie|localStorage|sessionStorage|innerHTML/.test(js));
+  // Links come from the fixed names, never from URLs in the manifest.
+  assert.ok(js.includes('a.href = `/downloads/v${version}/${name}`'));
+  assert.ok(!/\.url\b|platforms/.test(js));
+  // The names are the release scripts' names.
+  const names = readFileSync(join(PUBLIC, '..', 'desktop', 'packaging', 'names.sh'), 'utf8');
+  for (const [, suffix] of names.matchAll(/"darkp2p-\$v-([^"]+)"/g)) {
+    assert.ok(js.includes('darkp2p-${version}-' + suffix), suffix);
+  }
+  // Without JavaScript the page still leads to the files.
+  assert.ok(html.includes('<a href="/downloads/">/downloads/</a>'));
+
+  // The printed release key is the pinned one. Until a key is pinned the
+  // page must say that there is none, and print nothing that looks like one.
+  const keyFile = join(PUBLIC, '..', 'desktop', 'packaging', 'keys', 'release.pub');
+  const readme = readFileSync(join(PUBLIC, '..', 'README.md'), 'utf8');
+  if (existsSync(keyFile)) {
+    const key = readFileSync(keyFile, 'utf8').trim().split('\n').pop();
+    assert.match(key, /^RW[A-Za-z0-9+/]{54}$/);
+    assert.ok(html.includes(`<code>${key}</code>`), 'download.html does not print desktop/packaging/keys/release.pub');
+    assert.ok(readme.includes(key), 'README.md does not print desktop/packaging/keys/release.pub');
+    assert.ok(!html.includes('No desktop release has been signed yet'));
+  } else {
+    assert.ok(html.includes('No desktop release has been signed yet'));
+    assert.ok(!/RW[A-Za-z0-9+/]{54}/.test(html) && !/RW[A-Za-z0-9+/]{54}/.test(readme));
+  }
 });
 
 test('sitemap.xml lists every page with an ISO lastmod and no priority', async () => {

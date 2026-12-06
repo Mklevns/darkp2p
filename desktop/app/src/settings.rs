@@ -28,6 +28,11 @@ pub struct Settings {
     pub notify: bool,
     /// File names in notifications (they can sync to other devices).
     pub notify_names: bool,
+    /// Look for a new version when the app starts. Off unless the user
+    /// turns it on (decision D-3): the app otherwise asks only when told to.
+    pub update_check: bool,
+    /// The first-run question about `update_check` has been answered.
+    pub update_asked: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +47,8 @@ impl Default for Settings {
             server: DEFAULT_SERVER.to_owned(),
             notify: true,
             notify_names: false,
+            update_check: false,
+            update_asked: false,
         }
     }
 }
@@ -85,6 +92,8 @@ impl Settings {
             ("server", Some(json::str(&self.server))),
             ("notify", Some(b(self.notify))),
             ("notifyNames", Some(b(self.notify_names))),
+            ("updateCheck", Some(b(self.update_check))),
+            ("updateAsked", Some(b(self.update_asked))),
         ]))
     }
 
@@ -118,6 +127,8 @@ impl Settings {
                 .map_or(d.server.clone(), str::to_owned),
             notify: flag("notify", d.notify),
             notify_names: flag("notifyNames", d.notify_names),
+            update_check: flag("updateCheck", d.update_check),
+            update_asked: flag("updateAsked", d.update_asked),
         }
         .sanitized()
     }

@@ -36,7 +36,7 @@ async function getIndex(env) {
 // Same selection rules as inlineScriptHashes() in server.js.
 function executableScriptHashes(html) {
   const out = [];
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  const re = /<script\b([^>]*)>([\s\S]*?)<\/script\b[^>]*>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
     if (/\bsrc\s*=/i.test(m[1])) continue;

@@ -119,6 +119,14 @@ pub struct AppState {
     pub checkout: tokio::sync::Mutex<()>,
     pub tray: AtomicBool,
     chat_ids: AtomicU64,
+    /// The newer version the last check found, until it is installed.
+    pub update: tokio::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+    /// Held for a whole check or install: one at a time.
+    pub updating: tokio::sync::Mutex<()>,
+    /// Set for a whole install: no room opens meanwhile. Set before the
+    /// install looks for a session, and read by `enter_room` under the same
+    /// lock it sets the session under, so neither can slip past the other.
+    pub installing: AtomicBool,
 }
 
 impl std::fmt::Debug for AppState {
@@ -276,6 +284,9 @@ impl AppState {
             checkout: tokio::sync::Mutex::new(()),
             tray: AtomicBool::new(false),
             chat_ids: AtomicU64::new(1),
+            update: tokio::sync::Mutex::new(None),
+            updating: tokio::sync::Mutex::new(()),
+            installing: AtomicBool::new(false),
         }
     }
 
@@ -389,6 +400,9 @@ impl AppState {
             old.leave().await;
             self.ui.clear_room();
             inner = self.inner.lock().await;
+        }
+        if self.installing.load(Ordering::SeqCst) {
+            return Err("An update is being installed: open the room when it is done.".to_owned());
         }
         let s = &inner.settings;
         let dir = s

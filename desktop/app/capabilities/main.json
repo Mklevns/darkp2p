@@ -29,6 +29,8 @@
     "allow-save-token",
     "allow-clear-token",
     "allow-pro-checkout",
-    "allow-set-file-manager"
+    "allow-set-file-manager",
+    "allow-check-update",
+    "allow-install-update"
   ]
 }

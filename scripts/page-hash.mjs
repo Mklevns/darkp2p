@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export function pageScriptHash(html) {
-  const m = /<script>([\s\S]*?)<\/script\s*>/i.exec(html);
+  const m = /<script>([\s\S]*?)<\/script\b[^>]*>/i.exec(html);
   if (!m) throw new Error('no plain inline <script> in the page');
   const digest = createHash('sha256').update(m[1].replace(/\r\n?/g, '\n'), 'utf8').digest('base64');
   return `sha256-${digest}`;

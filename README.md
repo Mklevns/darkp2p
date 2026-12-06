@@ -103,9 +103,9 @@ The receiver rejects:
 
 | Service | Image | Role | Hardening and logging |
 |---|---|---|---|
-| `caddy` | `caddy:2.11.9-alpine` (tag + digest) | TLS termination and reverse proxy for `DOMAIN` (and the `www.` redirect). Publishes `80/tcp`, `443/tcp` and `443/udp` (HTTP/3). | `cap_drop: ALL` plus `NET_BIND_SERVICE`. Strips the `Server` header, a 10 s header read timeout, a 64 KB body limit on `/webhook/nowpayments`, and keeps proxied WebSockets open for up to 5 min after a Caddy config reload (`stream_close_delay`). No access log. Docker `local` log driver, 3 × 10 MB. |
+| `caddy` | `caddy:2.11.9-alpine` (tag + digest) | TLS termination and reverse proxy for `DOMAIN` (and the `www.` redirect). Serves `/downloads/` from a read-only mount, and has an internal listener (`8081`, not published) for the onion service. Publishes `80/tcp`, `443/tcp` and `443/udp` (HTTP/3). | `cap_drop: ALL` plus `NET_BIND_SERVICE`. Strips the `Server` header, a 10 s header read timeout, a 64 KB body limit on `/webhook/nowpayments`, and keeps proxied WebSockets open for up to 5 min after a Caddy config reload (`stream_close_delay`). No access log. Docker `local` log driver, 3 × 10 MB. |
 | `darkp2p` | built from `Dockerfile` (`node:26.14.0-alpine3.24`, tag + digest) | The signaling server: page, WebSocket signaling and relay, `/api/checkout`, `/api/claim`, `/webhook/nowpayments`, `/health`. Listens on `3000` (via Caddy) and the onion-only `3001`. | Runs as `node` with `NODE_ENV=production`, without npm, npx, corepack or yarn (removed after the build), a read-only root, `cap_drop: ALL`, tmpfs `/tmp`, `mem_limit: 384m`, `pids_limit: 128`, and a `/health` healthcheck. `local` logs, 3 × 10 MB. Logs contain no addresses, room IDs, payment/invoice/order IDs or tokens. |
-| `tor` | built from `tor/Dockerfile` (`alpine:3.23.8`, `tor=0.4.9.17-r0`) | v3 onion service: `http://<onion>/` forwards to `darkp2p:3001`. No SOCKS port. | Runs as user `tor`. `tor/torrc` is mounted read-only. `cap_drop: ALL`, `mem_limit: 256m`, `pids_limit: 128`. Keys persist in the `tor_data` volume. `HiddenServiceMaxStreams 256` with `HiddenServiceMaxStreamsCloseCircuit 1`. `local` logs, 3 × 10 MB. |
+| `tor` | built from `tor/Dockerfile` (`alpine:3.23.8`, `tor=0.4.9.17-r0`) | v3 onion service: `http://<onion>/` forwards to Caddy's internal listener (`caddy:8081`), which serves `/downloads/` and passes the rest to `darkp2p:3001`. No SOCKS port. | Runs as user `tor`. `tor/torrc` is mounted read-only. `cap_drop: ALL`, `mem_limit: 256m`, `pids_limit: 128`. Keys persist in the `tor_data` volume. `HiddenServiceMaxStreams 256` with `HiddenServiceMaxStreamsCloseCircuit 1`. `local` logs, 3 × 10 MB. |
 | `coturn` | `coturn/coturn:4.6.3-r3-alpine` (tag + digest) | STUN on `3478` and TURN with ephemeral credentials for Pro rooms. UDP relay ports `49160-49200`. Host networking. | Runs as `nobody` with a read-only root and tmpfs state, `cap_drop: ALL` plus `NET_BIND_SERVICE`, `mem_limit: 256m`, `pids_limit: 128`. All flags, including the secret, come from a generated `coturn/turnserver.conf` (see below). Docker logging driver `none`. |
 
 coturn binds no port below 1024, but it keeps `NET_BIND_SERVICE` because the image sets that file capability on `/usr/bin/turnserver`: with it dropped, the kernel refuses to start the binary (`operation not permitted`, exit 126).
@@ -121,7 +121,7 @@ coturn binds no port below 1024, but it keeps `NET_BIND_SERVICE` because the ima
 | URL | Source |
 |---|---|
 | `/` | `public/index.html` (the app) |
-| `/how-it-works`, `/security`, `/tor`, `/compare`, `/abuse` | `public/<name>.html`. A trailing slash redirects (301) to the clean URL. |
+| `/how-it-works`, `/security`, `/tor`, `/compare`, `/download`, `/abuse` | `public/<name>.html`. `/download` runs one inline script (hashed in its CSP) that reads `/downloads/latest.json` and lists the files; the other content pages run none. A trailing slash redirects (301) to the clean URL. |
 | `/og-image.png`, `/favicon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png` | Same names in `public/`. The PNGs are rendered from the SVGs by `scripts/render-images.mjs`. |
 | `/manifest.webmanifest` | `public/manifest.webmanifest`, so the page can be installed as an app. There is no service worker: every start loads the page from the server, as a tab does, so a cached copy can never outlive a fix. |
 | `/<key>.txt` | The IndexNow key file, `public/<32 hex>.txt`. |
@@ -246,6 +246,8 @@ All configuration lives in `.env`. Compose passes the whole file to `darkp2p` (`
 | `ONION_PROXY_PROTOCOL` | `0` (off) | `1`: every connection to `ONION_PORT` must start with a PROXY protocol v1 line, which tor sends with `HiddenServiceExportCircuitID haproxy` (set in `tor/torrc`). Each onion circuit is then limited like a clearnet address (`MAX_CONNS_PER_IP` and the claim, checkout and webhook limits), and all onion clients together still share the onion totals. A connection without a valid line is dropped. Compose sets it; the torrc line and this variable must change together. Fatal without `ONION_PORT`. |
 | `ONION_HOST` | empty | The service's v3 `.onion` hostname. It enables `Onion-Location` and the onion origin. Fatal if it is not a v3 onion, or if it is set without `ONION_PORT`. |
 | `ALLOWED_ORIGINS` | `https://${DOMAIN}` | Comma-separated http(s) origins allowed to open the WebSocket. `http://${ONION_HOST}` is added whenever `ONION_HOST` is set. |
+| `DOWNLOADS_UPSTREAM` | empty | Read by Caddy, not by `server.js`. An `https://` URL with no trailing slash and no spaces or quotes, such as `https://github.com/<owner>/<repo>/releases/download`: the installers (`.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`) under `/downloads/vX.Y.Z/` are then redirected (302) to `<URL>/desktop-vX.Y.Z/<file>`. `latest.json`, `SHA256SUMS.txt`, every signature (`.sig`, `.minisig`), the PKGBUILD and the keys are always served from here, and the onion service never redirects. See **Desktop downloads**. |
+| `DOWNLOADS_DIR` | `/srv/darkp2p-downloads` | Read by compose: the host directory mounted read-only into Caddy as `/downloads/`. |
 | `TRUST_PROXY` | `auto` | Trust `X-Forwarded-For`: `auto` only from a loopback/private peer (the bundled Caddy), `1`/`true` always, `0`/`false` never. Never applied on the onion listener. |
 | `TURN_HOST` | empty | coturn hostname. It enables TURN for Pro rooms (with `TURN_SECRET`) and `stun:${TURN_HOST}:3478` as the STUN server. |
 | `TURN_SECRET` | empty | coturn shared secret for ephemeral HMAC credentials. It is read by `darkp2p` and by `scripts/gen-turnserver-conf.sh`. Use ≥ 32 characters (`openssl rand -hex 32`). To change it, follow **Rotating `TURN_SECRET`**. |
@@ -447,7 +449,7 @@ It reads `TURN_PUBLIC_IP` and `TURN_SECRET` from `.env` and uses the `turnutils_
 
 ### 3b. Enable the Onion Mirror (Optional)
 
-The `tor` container publishes a v3 hidden service that forwards to the server's onion listener (`darkp2p:3001`). Its keys live in the `tor_data` volume, so the address survives restarts and rebuilds. Leave `ONION_HOST` empty on first launch. Once tor has generated the address:
+The `tor` container publishes a v3 hidden service that forwards to Caddy's internal listener (`caddy:8081`), and Caddy passes everything except `/downloads/` on to the server's onion listener (`darkp2p:3001`). Its keys live in the `tor_data` volume, so the address survives restarts and rebuilds. Leave `ONION_HOST` empty on first launch. Once tor has generated the address:
 
 ```bash
 docker compose exec tor cat /var/lib/tor/hidden_service/hostname
@@ -460,7 +462,7 @@ Recreating `darkp2p` makes it send `Onion-Location` and allow the onion origin.
 
 The page needs JavaScript. Tor Browser's "Safest" security level turns it off, on both the domain and the onion address: the share-link field then stays empty and the page shows a notice saying to switch to "Standard" (shield icon) and reload.
 
-**Restart tor every time `darkp2p` is recreated** — after an `.env` change, a `--build`, or a `--force-recreate`. tor resolves `darkp2p` in `tor/torrc` (`HiddenServicePort 80 darkp2p:3001`) once, when it starts. A recreated `darkp2p` can come back with a different container address, and tor would keep forwarding to the old one: the onion site then fails while the clearnet site works. `docker compose restart tor` keeps the keys and the address. `docker compose up -d` on its own does not restart tor, because nothing in tor's own configuration changed. Onion clients are always identified by the `3001` listener, never by headers.
+**Restart tor every time `caddy` is recreated** — after a change to `DOMAIN`, `DOWNLOADS_UPSTREAM` or the caddy image, or a `--force-recreate`. tor resolves `caddy` in `tor/torrc` (`HiddenServicePort 80 caddy:8081`) once, when it starts. A recreated `caddy` can come back with a different container address, and tor would keep forwarding to the old one (Caddy itself looks `darkp2p` up for each connection, so recreating `darkp2p` alone needs nothing): the onion site then fails while the clearnet site works. `docker compose restart tor` keeps the keys and the address. `docker compose up -d` on its own does not restart tor, because nothing in tor's own configuration changed. Onion clients are always identified by the `3001` listener, never by headers.
 
 #### Backing up the onion keys
 
@@ -512,6 +514,38 @@ These changes need action on a server deployed before them:
 8. **Pro token format v2:** tokens now read `v2.<key ID>.<expiry>.<signature>`. Tokens in the first format (`<expiry>.<signature>`) are **no longer accepted**. If you sold or handed out any, mint replacements with the snippet under **4. Minting a Stateless TURN Relay Token** (one per buyer, with the same expiry) before upgrading. darkp2p.com had sold none.
 9. **Onion circuits (`tor/torrc` and `ONION_PROXY_PROTOCOL`):** tor now prefixes each onion connection with a PROXY line, and darkp2p requires it. Recreate both together, or every onion connection fails until they match: `docker compose up -d --force-recreate tor darkp2p`.
 10. **`/health` body:** it now reads `ok` followed by two level lines. A monitor that compares the whole body with `ok` must match the first line instead (the container healthcheck already does).
+11. **Onion service through Caddy (desktop downloads):** `tor/torrc` now forwards to `caddy:8081` instead of `darkp2p:3001`, and Caddy mounts `/srv/darkp2p-downloads`. After pulling, run `docker compose up -d` and then `docker compose restart tor`; until tor restarts, the onion site works as before but has no `/downloads/`. Create the directory first if you publish desktop releases (see **Desktop downloads**); Docker otherwise creates it empty and owned by root.
+
+### 3e. Desktop downloads (Optional)
+
+Caddy serves the desktop app's releases at `/downloads/` from `/srv/darkp2p-downloads` on the host (`DOWNLOADS_DIR`), on the site and on the onion service. `server.js` never handles an installer. Nothing is listed: `/downloads/` is a plain page of links that the publish script writes, names that start with a dot (the script's lock and staging area) answer 404, and Caddy keeps no access log.
+
+```
+/downloads/latest.json                 the updater's manifest (the onion service serves latest.onion.json under this name)
+/downloads/keys/release.pub            the release key; updater.pub beside it
+/downloads/vX.Y.Z/darkp2p-X.Y.Z-...    the installers, each with an updater .sig
+/downloads/vX.Y.Z/SHA256SUMS.txt       and SHA256SUMS.txt.minisig
+```
+
+Once, on the server (the user is the one `scripts/publish-desktop.sh` logs in as):
+
+```bash
+sudo install -d -o "$USER" -m 755 /srv/darkp2p-downloads
+```
+
+To publish a release, from a checkout on the maintainer's machine, after signing `SHA256SUMS.txt` offline (`desktop/packaging/keys/README.md`):
+
+```bash
+ONION_HOST=<address>.onion scripts/publish-desktop.sh desktop-X.Y.Z <user>@<server>
+```
+
+The script verifies every signature and checksum against the keys pinned in the repository, uploads into a staging directory, renames it to `vX.Y.Z`, and switches `latest.json` last, so a failed upload is never offered. It keeps the newest two versions. Leave `ONION_HOST` out when there is no onion service.
+
+**Checking a download.** `/download` explains it for users. In short: `sha256sum -c --ignore-missing SHA256SUMS.txt` (or `Get-FileHash` on Windows), then `minisign -Vm SHA256SUMS.txt -p release.pub`. The release key is printed on `/download` and here once the first release is signed; a test keeps both equal to `desktop/packaging/keys/release.pub`.
+
+**Updates in the app.** The app asks for `/downloads/latest.json` only when the user asks, or at startup if they turned that on. The request carries no version, system or identifier. In Tor mode it goes through the Tor SOCKS proxy by name, to the onion service when the build has its address (`desktop/packaging/keys/onion-host`). The app installs only a newer version whose installer verifies against the updater key compiled into it, with the version inside the signed comment, from this version's own path under `/downloads/` on the host the manifest came from.
+
+**Moving the bytes elsewhere.** If downloads use too much of the server's transfer allowance, set `DOWNLOADS_UPSTREAM` in `.env` and run `docker compose up -d caddy` and `docker compose restart tor`. Installers are then redirected to that host; the manifest, checksums, signatures and keys stay here, so what users verify against does not move.
 
 ### 4. Minting a Stateless TURN Relay Token (Optional)
 
@@ -539,7 +573,7 @@ Either peer can tick *Hide my IP from peer*. With a Pro token this forces TURN-o
 
 Every pull request to `main` runs `.github/workflows/ci.yml` and `codeql.yml`:
 
-* **Node:** `npm audit --omit=dev`, `npm run check`, `npm test`, the compose check, an image build, a Trivy scan of the image (HIGH or CRITICAL findings with a fix fail the build) and a smoke test that waits for `/health`.
+* **Node:** `npm audit --omit=dev`, `npm run check`, `npm test`, the compose check, an image build, a Trivy scan of the image (HIGH or CRITICAL findings with a fix fail the build), a smoke test that waits for `/health`, and `scripts/downloads-smoke.mjs`: `caddy validate`, then `/downloads/` through Caddy's public and onion listeners (ranges, signatures, hidden paths, the `DOWNLOADS_UPSTREAM` redirect, each circuit's own limit) and Caddy's memory during 50 parallel downloads.
 * **Browser:** `test/browser.test.mjs` in headless Chromium. Playwright is installed by the job only; it is not a dependency of the project.
 * **Android:** `./gradlew check` and both APK flavors, with the Chromium interop test switched on, and the on-device tests on emulators (API 29 and 34).
 * **CodeQL:** JavaScript and Kotlin, also weekly.
