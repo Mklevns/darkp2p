@@ -621,3 +621,12 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 - **service:** `SendableUris` (pure, tested): only `content://` URIs whose provider is another app's; this app's own authorities are refused by owner and by name. After opening, the descriptor's real path (`/proc/self/fd`) is checked against the app's data, device-protected and external app directories.
 - **Tests:** `SendableUrisTest` (2 tests). The pure logic was compiled and run here with kotlinc 2.2.21. `npm run check` and `npm test` 272/272.
 - **Not run here:** `./gradlew check` and the APK builds (no Android SDK: dl.google.com is not reachable from this environment). CI's `android` job is the gate. Not exercised on a device.
+
+## Security audit #2 and #15 (Android): onion drop server
+
+- **Done 2026-12-05.** From a third-party audit of `FileDropServer` (the onion file drop). Only someone with the drop link (onion address and token) can reach it, so these are Medium, not High.
+- **#2, one download:** downloads ran in parallel (up to four), so a link could fetch the file more than once before the first one counted as delivered. A download now holds a slot from before the file is opened until it ends; a parallel one gets 503, and one that starts just after a delivery gets 410. The page and HEAD are unaffected.
+- **#2, slow clients:** the request head had a 60 s timeout per byte and no overall limit, and the worker queue was unbounded. The whole head must now arrive within 15 s (`HEAD_DEADLINE_MS`; 400 otherwise), and the four workers have a queue of 8: further connections are closed at once.
+- **#15, unreadable file:** `DropFile.open` throwing `SecurityException` (a revoked grant) escaped the worker, which on Android ends the process. The file is now opened before the response head is written; `IOException` or `SecurityException` there is a 500. Any other `RuntimeException` in a worker is caught too.
+- **Tests:** `FileDropServerTest` 10 (4 new: parallel download refused, trickled head cut off, queue overflow closed, unreadable file is a 500). Compiled and run here with kotlinc 2.2.21, all passing on six runs. `npm run check`, `npm test` 272/272.
+- **Not run here:** `./gradlew check` (no Android SDK in this environment); CI's `android` job is the gate.
