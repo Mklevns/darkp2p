@@ -5,13 +5,29 @@ page and the Android app. It talks to the existing server and peers exactly as
 they do: no backend or wire changes. The plan, its invariants and its phases
 are Track D in [`docs/improvements/PLAN.md`](../docs/improvements/PLAN.md).
 
-**Status: Phase D3.** `protocol` passes every group of both vector files and
-the ported Android machine tests. `transport` carries it over real sockets:
-signaling, the WebRTC DataChannel, the WebSocket relay and Tor (SOCKS5h). The
-CLI sends and receives with the page in every privacy mode
-(`test/interop/desktop.mjs`). `storage` streams files of any size the disk
-holds, sends folders as one tar and unpacks them safely. `os-integration` and
-`app` are still empty.
+**Status: D0 to D6 done; first release, 0.1.0, in progress.** Installers
+for Windows (NSIS, MSI) and Linux (AppImage, `.deb`, `.rpm`, AUR) are built,
+signed and smoke-tested by `.github/workflows/desktop-release.yml`, and
+published at [darkp2p.com/download](https://darkp2p.com/download). Every
+package holds both the app and the CLI. The manual desktop QA checklist
+(`docs/improvements/D4-QA.md`) has not been run yet.
+
+## The app
+
+A Tauri window with a tray icon. It joins a room from a pasted link or a
+`darkp2p://` link (always asking first), sends files and folders by drag and
+drop, the file picker or "Send to darkp2p" in Explorer and the Linux file
+managers, and notifies when an offer or a message arrives (without the file
+name, unless that is turned on). Settings cover the download folder, unpacking
+received folders, hiding this device's address, the relay, and Tor mode through
+a local Tor (port 9050 or 9150, or another). A Pro token and a pending purchase
+are kept in the system keychain. It keeps the machine awake while a file
+moves.
+
+Updates: the app checks only when asked, or at startup if the user agreed on
+first run, over Tor in Tor mode. An update is installed only if it carries the
+updater key's signature for that exact version, and never while a room is
+open.
 
 ## The CLI
 
