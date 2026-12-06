@@ -1182,6 +1182,18 @@ public class RoomMachine(
         }
 
         if (frame.type == FrameType.CTRL) {
+            // A later frame of the peer's chat stream. One that does not decode is
+            // refused like any other chat violation: it never ends a file transfer.
+            if (frame.seq != 0L && frame.transferId == peerChatId) {
+                val chat = try {
+                    Ctrl.decode(frame.payload)
+                } catch (e: ProtocolError) {
+                    notify(Notice.CHAT_FRAME_REFUSED)
+                    return
+                }
+                onChatFrame(frame.transferId, frame.seq, chat)
+                return
+            }
             val ctrl = Ctrl.decode(frame.payload)
             if (frame.seq == 0L) {
                 rememberTransferId(frame.transferId)
@@ -1199,10 +1211,6 @@ public class RoomMachine(
                     return
                 }
                 throw ProtocolError(AbortReason.INTEGRITY, "Unexpected control frame")
-            }
-            if (frame.transferId == peerChatId) {
-                onChatFrame(frame.transferId, frame.seq, ctrl)
-                return
             }
             val state = rx?.takeIf { it.id == frame.transferId } ?: throw ProtocolError(AbortReason.INTEGRITY, "Control frame from an unknown transfer")
             when (ctrl) {

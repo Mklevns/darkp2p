@@ -2780,13 +2780,17 @@
       return null;
     }
 
+    function refuseChatFrame() {
+      log('A chat frame was refused (out of order or malformed).', 'err');
+    }
+
     // A frame of the peer's stream. A refusal drops the frame and nothing else:
     // chat never ends a file transfer.
     function onChatFrame(transferId, seq, ctrl) {
       const stream = currentChat();
       const inOrder = stream && (stream.peerId === null ? seq === 0
         : sameTransferId(transferId, stream.peerId) && seq === stream.peerNext);
-      const refuse = () => log('A chat frame was refused (out of order or malformed).', 'err');
+      const refuse = refuseChatFrame;
       if (!chatEnabled() || !inOrder) return refuse();
       if (ctrl.type === 'chat') {
         const text = typeof ctrl.text === 'string' ? ctrl.text : '';
@@ -3408,6 +3412,19 @@
       }
 
       if (frame.type === FRAME_TYPE_CTRL) {
+        // A later frame of the peer's chat stream. One that does not decode is
+        // refused like any other chat violation: it never ends a file transfer.
+        if (frame.seq !== 0 && chatStream && chatStream.peerId && sameTransferId(frame.transferId, chatStream.peerId)) {
+          let chat;
+          try {
+            chat = parseCtrl(frame.payload);
+          } catch {
+            refuseChatFrame();
+            return;
+          }
+          onChatFrame(frame.transferId, frame.seq, chat);
+          return;
+        }
         const ctrl = parseCtrl(frame.payload);
         if (frame.seq === 0) {
           rememberTransferId(frame.transferId);
@@ -3426,11 +3443,6 @@
           }
           throw new ProtocolError('integrity', 'Unexpected control frame');
         }
-        if (chatStream && chatStream.peerId && sameTransferId(frame.transferId, chatStream.peerId)) {
-          onChatFrame(frame.transferId, frame.seq, ctrl);
-          return;
-        }
-
         const state = rx;
         if (!state || !sameTransferId(frame.transferId, state.transferId)) {
           throw new ProtocolError('integrity', 'Control frame from an unknown transfer');

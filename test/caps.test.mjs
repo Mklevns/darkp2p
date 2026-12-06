@@ -215,6 +215,39 @@ test('chat frames that are replayed, reordered, forged or too long are refused, 
   });
 });
 
+test('a malformed frame on the chat stream is refused and an incoming file still arrives', async () => {
+  await withPageAndPeer({ caps: ['chat'] }, async ({ page, peer }) => {
+    await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);
+    const stream = new Uint8Array(randomBytes(16));
+    await peer.sendCtrl(stream, 0, { type: 'chat', text: 'first' });
+    await page.waitFor(() => chatTexts(page).length === 1, 'the first message');
+
+    // The peer sends the page a file of two chunks, and stops after the first.
+    const bytes = randomBytes(16_000 + 500);
+    const id = new Uint8Array(randomBytes(16));
+    await peer.sendCtrl(id, 0, { type: 'meta', name: 'in.bin', size: bytes.length, mime: 'application/octet-stream', chunks: 2 });
+    await page.waitFor(() => page.offerButton('Accept'), 'the incoming offer');
+    page.offerButton('Accept').onclick();
+    await peer.waitFor(() => peer.frames.some((f) => f.ctrl?.type === 'accept'), 'the accept');
+    await peer.sendFrame(F.FRAME_TYPE_DATA, id, 1, new Uint8Array(bytes.subarray(0, 16_000)));
+
+    // Authenticated frames on the chat stream whose payload is not a control message.
+    const refusals = () => page.logs.filter((l) => /^A chat frame was refused/.test(l.text)).length;
+    const malformed = ['7', '{"type":"chat"', 'null', '"chat"', ''];
+    for (const text of malformed) await peer.sendFrame(F.FRAME_TYPE_CTRL, stream, 1, new TextEncoder().encode(text));
+    await page.waitFor(() => refusals() === malformed.length, 'the refusals');
+
+    // The stream goes on from the same frame number, and so does the file.
+    await peer.sendCtrl(stream, 1, { type: 'chat', text: 'second' });
+    await peer.sendFrame(F.FRAME_TYPE_DATA, id, 2, new Uint8Array(bytes.subarray(16_000)));
+    await peer.sendCtrl(id, 3, { type: 'done', chunks: 2, size: bytes.length });
+    await page.waitFor(() => page.downloads.length === 1, 'the saved file');
+    assert.ok(page.hasLog(/^Verified & saved: in\.bin$/), page.logTexts().join('\n'));
+    assert.deepEqual(chatTexts(page), ['Peer: first', 'Peer: second']);
+    assert.equal(errors(page).length, malformed.length, errors(page).join('\n'));
+  });
+});
+
 test('the page never sends chat to a peer that did not offer it, and refuses chat from one', async () => {
   await withPageAndPeer({ caps: ['sas'] }, async ({ page, peer }) => {
     await page.waitForLabel(/^DROP FILE HERE OR CLICK TO SELECT/);

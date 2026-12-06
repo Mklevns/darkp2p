@@ -4,8 +4,9 @@
 mod harness;
 
 use harness::*;
-use protocol::bytes::base64url_encode;
+use protocol::bytes::{base64url_decode, base64url_encode};
 use protocol::ctrl::{self, Ctrl, capabilities, chat};
+use protocol::frame::{self, FrameError, FrameType, Role, RoomKey, SessionNonces};
 use protocol::room::*;
 
 const KEY: [u8; 32] = {
@@ -284,6 +285,101 @@ fn a_dropped_message_stops_the_stream_instead_of_showing_later_ones_out_of_seque
             (3, ChatFailure::SessionEnded)
         ]
     );
+}
+
+/// The nonce in the hello `p` sent, and the role it sent it in.
+fn hello_of(w: &World, p: usize) -> (Role, [u8; 32]) {
+    let room = RoomKey::new(KEY);
+    for bytes in w.peers[p].frame_bytes() {
+        for role in [Role::Initiator, Role::Responder] {
+            let decoded = frame::decode(&bytes, role, |id, t, _| match t {
+                FrameType::Hello => Ok(Box::new(frame::hello_key(&room, id))),
+                _ => Err(FrameError::Stale),
+            });
+            let Ok(decoded) = decoded else { continue };
+            let Ctrl::Hello {
+                nonce: Some(nonce), ..
+            } = Ctrl::decode(&decoded.payload).unwrap()
+            else {
+                continue;
+            };
+            return (role, base64url_decode(&nonce).unwrap().try_into().unwrap());
+        }
+    }
+    panic!("no hello");
+}
+
+#[test]
+fn a_malformed_frame_on_the_chat_stream_is_refused_and_an_incoming_file_still_arrives() {
+    let (mut w, a, b) = pair(relay_policy(), LocalPolicy::default(), |_| {});
+    w.chat(a, 1, "one");
+    w.run();
+    assert_eq!(w.peers[b].chat_received, ["one"]);
+
+    // What a itself could send: frames under the session's key for its chat stream.
+    let room = RoomKey::new(KEY);
+    let ((role_a, nonce_a), (_, nonce_b)) = (hello_of(&w, a), hello_of(&w, b));
+    let session = match role_a {
+        Role::Initiator => SessionNonces::new(nonce_a, nonce_b),
+        Role::Responder => SessionNonces::new(nonce_b, nonce_a),
+    };
+    let stream = w.peers[a]
+        .frame_bytes()
+        .iter()
+        .find_map(|bytes| {
+            let decoded = frame::decode(bytes, role_a, |id, t, _| match t {
+                FrameType::Hello => Err(FrameError::Stale),
+                _ => Ok(Box::new(frame::transfer_key(&room, id, &session))),
+            })
+            .ok()?;
+            matches!(Ctrl::decode(&decoded.payload), Ok(Ctrl::Chat { .. }))
+                .then_some(decoded.transfer_id)
+        })
+        .expect("a's chat stream");
+    let key = frame::transfer_key(&room, &stream, &session);
+
+    let data: Vec<u8> = (0..300 * 16_000 + 9u32)
+        .map(|i| i.wrapping_mul(31) as u8)
+        .collect();
+    w.send(a, "f", data.clone());
+    w.run_limit(150);
+    assert!(!w.peers[b].received.is_empty() && w.peers[b].committed.is_empty()); // mid-transfer
+
+    let channel = ChannelRef {
+        kind: ChannelKind::WsRelay,
+        id: w.socket_of(b),
+    };
+    let malformed: [&[u8]; 6] = [
+        b"7",
+        br#"{"type":"chat""#,
+        b"null",
+        b"\"chat\"",
+        b"",
+        b"\xff",
+    ];
+    for payload in malformed {
+        let bytes = frame::encode(FrameType::Ctrl, role_a, &stream, 1, payload, &key, &[9; 12]);
+        let effects = w.handle_raw(
+            b,
+            RoomInput::Frame {
+                channel,
+                bytes: Bytes(bytes.unwrap()),
+            },
+        );
+        w.apply(b, effects);
+    }
+    // b reads them once the write it is waiting for has finished.
+    w.run_limit(20);
+    assert_eq!(w.peers[b].count(Notice::ChatFrameRefused), malformed.len());
+    assert!(!w.peers[b].received.is_empty() && w.peers[b].committed.is_empty()); // still receiving
+
+    // The stream goes on from the same frame number, and so does the file.
+    w.chat(a, 2, "two");
+    w.run();
+    assert_eq!(w.peers[b].chat_received, ["one", "two"]);
+    assert_eq!(w.peers[a].chat_delivered, [1, 2]);
+    assert_eq!(w.peers[b].committed, [data]);
+    assert!(!w.peers[b].has(Notice::ReceiveAborted));
 }
 
 #[test]
