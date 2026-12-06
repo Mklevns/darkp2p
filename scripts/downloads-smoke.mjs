@@ -158,7 +158,7 @@ function get(path, { circuit, headers = {} } = {}) {
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
     });
     req.setTimeout(30_000, () => req.destroy(new Error(`timeout: ${path}`)));
-    req.on('error', reject);
+    req.on('error', (err) => reject(new Error(`${onion ? 'onion' : 'public'} listener, ${path}: ${err.message}`, { cause: err })));
     req.end();
   });
 }
@@ -341,8 +341,32 @@ try {
   console.log('downloads-smoke: DOWNLOADS_UPSTREAM redirects installers on the public listener only');
   console.log('downloads-smoke: OK');
 } catch (err) {
+  // What the onion listener answers to a raw connection, to tell a refused
+  // PROXY line from a failed request behind it.
+  for (const [what, parts] of [
+    ['PROXY line and request in one write', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\nGET /health HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
+    ['PROXY line, then the request', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\n`, `GET /health HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
+    ['TCP4 PROXY line and request', [`PROXY TCP4 192.0.2.1 192.0.2.2 65535 80\r\nGET /health HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
+    ['request for a file, one write', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\nGET /downloads/keys/release.pub HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
+  ]) {
+    const answer = await new Promise((resolve) => {
+      const socket = net.connect(ONION_PORT, '127.0.0.1');
+      let got = '';
+      socket.setTimeout(8000, () => socket.destroy());
+      socket.on('data', (d) => { got += d.toString('latin1'); });
+      socket.on('error', (e) => resolve(`error ${e.code}`));
+      socket.on('close', () => resolve(got ? got.split('\r\n')[0] : 'closed with no answer'));
+      socket.on('connect', async () => {
+        for (const part of parts) {
+          socket.write(part);
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      });
+    });
+    console.error(`probe (${what}): ${answer}`);
+  }
   for (const c of ['caddy', 'node']) {
-    const logs = run('docker', ['logs', '--tail', '40', `${tag}-${c}`], { allowFail: true });
+    const logs = run('docker', ['logs', '--tail', '80', `${tag}-${c}`], { allowFail: true });
     console.error(`--- ${c} ---\n${logs.stdout}${logs.stderr}`);
   }
   throw err;
