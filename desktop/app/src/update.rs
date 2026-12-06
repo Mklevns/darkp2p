@@ -180,6 +180,19 @@ fn explain(e: &tauri_plugin_updater::Error) -> String {
     }
 }
 
+/// Redirects: https only, three at most (see `check`).
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 3 {
+            attempt.error("too many redirects")
+        } else if attempt.url().scheme() == "https" {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
 /// Asks `source` for a version newer than this one. `Ok(None)`: up to date.
 pub async fn check<R: Runtime>(
     app: &AppHandle<R>,
@@ -192,7 +205,12 @@ pub async fn check<R: Runtime>(
         .map_err(|e| explain(&e))?
         // Newer only. The plugin's default is the same; stated here so that
         // no configuration can turn a downgrade into an update.
-        .version_comparator(|current, remote| remote.version > current);
+        .version_comparator(|current, remote| remote.version > current)
+        // With DOWNLOADS_UPSTREAM set, the site sends installers on to the
+        // release host (a 302). Such a hop is followed only to https, at most
+        // three times. Wherever the bytes come from, `install` takes them only
+        // if they carry the updater key's signature for this version.
+        .configure_client(|client| client.redirect(redirect_policy()));
     builder = match &source.route {
         Route::Direct => builder.no_proxy().timeout(CLEARNET_TIMEOUT),
         Route::Tor { socks, isolation } => builder
@@ -339,6 +357,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         const FILE: &str = "darkp2p-1.0.1-linux-x86_64.AppImage";
+        /// A stored body that starts with this is a 302 to the rest of it.
+        const REDIRECT: &[u8] = b"\0redirect ";
         const OLD: &[u8] = b"\x7fELF the installed version, which an update replaces.........\n";
 
         fn fixture(name: &str) -> Vec<u8> {
@@ -397,6 +417,11 @@ mod tests {
                         h.lock().unwrap().push(text.to_string());
                         let body = f.lock().unwrap().get(&path).cloned();
                         let response = match body {
+                        Some(b) if b.starts_with(REDIRECT) => format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            String::from_utf8_lossy(&b[REDIRECT.len()..])
+                        )
+                        .into_bytes(),
                         Some(b) => {
                             let mut r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len()).into_bytes();
                             r.extend_from_slice(&b);
@@ -583,6 +608,26 @@ mod tests {
                 assert!(err.contains(message), "{what}: {err}");
                 assert_eq!(std::fs::read(&target.path).unwrap(), OLD, "{what}");
             }
+        }
+
+        // DOWNLOADS_UPSTREAM sends installers on with a 302; a hop to plain
+        // http is not taken.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn does_not_follow_a_redirect_to_http() {
+            let (site, elsewhere, target, app) = (Site::start(), Site::start(), installed(), app());
+            site.publish("1.0.1", "good.sig", &site.file_url(), fixture(FILE));
+            elsewhere.put(&format!("/downloads/v1.0.1/{FILE}"), fixture(FILE));
+            let mut hop = REDIRECT.to_vec();
+            hop.extend_from_slice(elsewhere.file_url().as_bytes());
+            site.put(&format!("/downloads/v1.0.1/{FILE}"), hop);
+            let update = check(app.handle(), &source(&site, &target))
+                .await
+                .unwrap()
+                .expect("1.0.1 is offered");
+            install(&update).await.expect_err("the 302 is not followed");
+            assert_eq!(site.requests(&format!("/downloads/v1.0.1/{FILE}")), 1);
+            assert_eq!(elsewhere.requests(&format!("/downloads/v1.0.1/{FILE}")), 0);
+            assert_eq!(std::fs::read(&target.path).unwrap(), OLD);
         }
 
         #[tokio::test(flavor = "multi_thread")]

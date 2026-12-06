@@ -8,7 +8,7 @@
 // Needs docker, minisign, bash and sha256sum. It makes a release with
 // throwaway keys, publishes it with scripts/publish-desktop.sh into a
 // temporary directory, and removes its containers and files afterwards.
-import { spawnSync, spawn } from 'node:child_process';
+import { spawnSync, spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import http from 'node:http';
@@ -122,12 +122,18 @@ docker('run', '-d', '--name', `${tag}-node`, '--network', tag, '--network-alias'
   '-e', 'PORT=3000', '-e', 'ONION_PORT=3001', '-e', 'ONION_PROXY_PROTOCOL=1', '-e', `ONION_HOST=${ONION}`,
   '-e', 'DOMAIN=localhost', '-e', 'MAX_CONNS_PER_IP=3', SERVER_IMAGE);
 
+// The running Caddy logs at debug level, so a dropped connection says why
+// when the logs are printed on a failure. Validation above uses the file as is.
+const debugCaddyfile = join(work, 'Caddyfile');
+writeFileSync(debugCaddyfile, readFileSync(join(ROOT, 'Caddyfile'), 'utf8').replace(/^\{\n/, '{\n    debug\n'));
+assert.ok(readFileSync(debugCaddyfile, 'utf8').startsWith('{\n    debug\n'), 'Caddyfile starts with its global options');
+
 function startCaddy(upstream) {
   spawnSync('docker', ['rm', '-f', `${tag}-caddy`], { stdio: 'ignore' });
   docker('run', '-d', '--name', `${tag}-caddy`, '--network', tag,
     '-e', 'DOMAIN=localhost', '-e', `DOWNLOADS_UPSTREAM=${upstream}`,
     '-p', `127.0.0.1:${TLS_PORT}:443`, '-p', `127.0.0.1:${ONION_PORT}:8081`,
-    '-v', `${join(ROOT, 'Caddyfile')}:/etc/caddy/Caddyfile:ro`,
+    '-v', `${debugCaddyfile}:/etc/caddy/Caddyfile:ro`,
     '-v', `${downloads}:/srv/downloads:ro`, caddyImage);
 }
 
@@ -261,11 +267,17 @@ async function checkListener(name, opts) {
 async function memoryUnderLoad() {
   let peak = 0;
   let sampling = true;
+  // `docker stats` runs as a child process the loop waits on, so the
+  // downloads keep flowing while it samples.
   const sample = async () => {
     while (sampling) {
-      const out = spawnSync('docker', ['stats', '--no-stream', '--format', '{{.MemUsage}}', `${tag}-caddy`], { encoding: 'utf8' }).stdout;
+      const out = await new Promise((resolve) => {
+        execFile('docker', ['stats', '--no-stream', '--format', '{{.MemUsage}}', `${tag}-caddy`],
+          { encoding: 'utf8', timeout: 30_000 }, (_err, stdout) => resolve(stdout || ''));
+      });
       const m = /^([\d.]+)(KiB|MiB|GiB)/.exec(out.trim());
       if (m) peak = Math.max(peak, parseFloat(m[1]) * { KiB: 1 / 1024, MiB: 1, GiB: 1024 }[m[2]]);
+      await new Promise((r) => setTimeout(r, 100));
     }
   };
   const sampler = sample();
@@ -332,7 +344,8 @@ try {
   assert.equal(redirected.status, 302);
   assert.equal(redirected.headers.location, `https://example.test/releases/download/desktop-v${NEW}/${newer.appimage}`);
   for (const path of ['/downloads/latest.json', `/downloads/v${NEW}/SHA256SUMS.txt`,
-    `/downloads/v${NEW}/SHA256SUMS.txt.minisig`, '/downloads/keys/release.pub', '/downloads/']) {
+    `/downloads/v${NEW}/SHA256SUMS.txt.minisig`, `/downloads/v${NEW}/${newer.appimage}.sig`,
+    `/downloads/v${NEW}/darkp2p-${NEW}-PKGBUILD`, '/downloads/keys/release.pub', '/downloads/']) {
     assert.equal((await get(path)).status, 200, `with DOWNLOADS_UPSTREAM: ${path}`);
   }
   const viaOnion = await get(bigPath, { circuit: CIRCUIT_B });
@@ -347,6 +360,7 @@ try {
     ['PROXY line and request in one write', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\nGET /health HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
     ['PROXY line, then the request', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\n`, `GET /health HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
     ['TCP4 PROXY line and request', [`PROXY TCP4 192.0.2.1 192.0.2.2 65535 80\r\nGET /health HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
+    ['manifest, one write', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\nGET /downloads/latest.json HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
     ['request for a file, one write', [`PROXY TCP6 ${CIRCUIT_A} ::1 65535 80\r\nGET /downloads/keys/release.pub HTTP/1.1\r\nHost: ${ONION}\r\nConnection: close\r\n\r\n`]],
   ]) {
     const answer = await new Promise((resolve) => {
@@ -365,8 +379,13 @@ try {
     });
     console.error(`probe (${what}): ${answer}`);
   }
+  // The same requests through the client the checks use.
+  for (const path of ['/health', '/downloads/latest.json']) {
+    const r = await get(path, { circuit: CIRCUIT_A }).then((x) => `HTTP ${x.status}`, (e) => e.message);
+    console.error(`client (${path}): ${r}`);
+  }
   for (const c of ['caddy', 'node']) {
-    const logs = run('docker', ['logs', '--tail', '80', `${tag}-${c}`], { allowFail: true });
+    const logs = run('docker', ['logs', '--tail', '120', `${tag}-${c}`], { allowFail: true });
     console.error(`--- ${c} ---\n${logs.stdout}${logs.stderr}`);
   }
   throw err;

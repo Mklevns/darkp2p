@@ -376,6 +376,8 @@
     $('updateBox').hidden = !state.updates;
     $('updateCheckToggle').checked = settings.updateCheck;
     $('updateAsk').hidden = !state.updates || settings.updateAsked;
+    // A version the startup check found before this window was listening.
+    if (state.availableUpdate && $('installUpdateBtn').hidden) showUpdate(state.availableUpdate);
     $('versionNote').textContent = 'darkp2p ' + state.version + (state.updates ? '' : ' • this build does not update itself') + (state.tray ? '' : ' • no tray on this desktop: keep the window open during transfers');
     if (!room) {
       $('hideIpToggle').checked = settings.hideIp;
@@ -437,7 +439,10 @@
       $('installUpdateBtn').hidden = true;
       $('updateNote').textContent = 'The update is installed. Close darkp2p and start it again to use it.';
     } catch (e) {
-      $('installUpdateBtn').hidden = true;
+      // The site may offer another version now; the app keeps that one.
+      const next = (await refreshState().catch(() => ({}))).availableUpdate;
+      showUpdate(next);
+      $('installUpdateBtn').hidden = !next;
       $('updateNote').textContent = String(e);
     }
     $('installUpdateBtn').disabled = false;

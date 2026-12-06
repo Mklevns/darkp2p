@@ -106,6 +106,18 @@ test('caddy keeps DOMAIN; tor forwards to caddy, which passes the circuit on to 
   assert.equal(dl?.read_only, true);
   assert.equal(dl.source, '/srv/darkp2p-downloads');
   assert.equal(cfg.services.caddy.environment.DOWNLOADS_UPSTREAM, '');
+  // DOWNLOADS_UPSTREAM moves the installers only; what they are checked
+  // against stays here. (The pattern is plain enough to read the same in JS.)
+  const dlRe = new RegExp(/\n\s*path_regexp dl (\S+)\n/.exec(caddyfile)?.[1] ?? '^$');
+  for (const name of ['windows-x64-setup.exe', 'windows-x64.msi', 'linux-x86_64.AppImage', 'linux-amd64.deb', 'linux-x86_64.rpm']) {
+    assert.match(`/downloads/v1.2.3/darkp2p-1.2.3-${name}`, dlRe, name);
+  }
+  for (const name of ['linux-x86_64.AppImage.sig', 'windows-x64.msi.sig', 'PKGBUILD']) {
+    assert.doesNotMatch(`/downloads/v1.2.3/darkp2p-1.2.3-${name}`, dlRe, name);
+  }
+  for (const path of ['/downloads/v1.2.3/SHA256SUMS.txt', '/downloads/v1.2.3/SHA256SUMS.txt.minisig', '/downloads/latest.json']) {
+    assert.doesNotMatch(path, dlRe, path);
+  }
   // tor sends the PROXY line only if darkp2p expects it, and the other way round.
   assert.equal(cfg.services.darkp2p.environment.ONION_PROXY_PROTOCOL, '1');
   // Long enough for the drain (DRAIN_MS 10 s + 5 s).

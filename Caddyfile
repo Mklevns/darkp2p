@@ -73,10 +73,11 @@ www.{$DOMAIN} {
 
     # With DOWNLOADS_UPSTREAM set (an https URL with no trailing slash, such
     # as https://github.com/<owner>/<repo>/releases/download), the installers
-    # of a version are redirected there. latest.json, SHA256SUMS.txt, its
-    # signatures and the keys always come from here.
+    # of a version are redirected there. Only the installers: latest.json,
+    # SHA256SUMS.txt, every signature, the PKGBUILD and the keys always come
+    # from here.
     @downloads_upstream {
-        path_regexp dl ^/downloads/v([0-9]+\.[0-9]+\.[0-9]+)/(darkp2p-[A-Za-z0-9._-]+)$
+        path_regexp dl ^/downloads/v([0-9]+\.[0-9]+\.[0-9]+)/(darkp2p-[A-Za-z0-9._-]+\.(exe|msi|AppImage|deb|rpm))$
         expression `"{$DOWNLOADS_UPSTREAM:}" != ""`
     }
     redir @downloads_upstream {$DOWNLOADS_UPSTREAM:}/desktop-v{re.dl.1}/{re.dl.2} 302

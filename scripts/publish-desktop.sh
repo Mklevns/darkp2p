@@ -26,7 +26,9 @@
 #    the manifest with that host's URLs, which Caddy's onion listener serves
 #    as /downloads/latest.json;
 # 6. last, latest.json is copied beside and renamed over <root>/latest.json,
-#    so the updater sees the old manifest or the new one, never half of one;
+#    so the updater sees the old manifest or the new one, never half of one.
+#    A run that stops between 5 and 6 leaves the onion manifest one version
+#    ahead (both name files in place); running it again finishes the switch;
 # 7. only the newest two version directories are kept.
 #
 # Needs bash, node, minisign, sha256sum and base64, and for a remote host ssh
@@ -205,8 +207,13 @@ else
 fi
 
 # 6. Switch the manifest last, with one rename.
+# Two manifests cannot switch at once: if this step fails, the onion one
+# already names $version and the public one the version before. Both name
+# files that are in place, and running the script again (latest.json still
+# names the older version, so step 2 lets it) finishes the switch.
 remote 'cp -- "$1/v$2/latest.json" "$1/.latest.json.tmp" && mv -f -- "$1/.latest.json.tmp" "$1/latest.json"' \
-  "$root" "$version"
+  "$root" "$version" \
+  || die "latest.json was not switched; the onion manifest may already name $version. Run this again to finish."
 echo "publish-desktop: latest.json now names $version"
 
 # 7. Keep the newest two versions.

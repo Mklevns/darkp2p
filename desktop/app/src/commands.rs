@@ -46,6 +46,9 @@ pub struct AppView {
     pub tray: bool,
     /// Whether this build can update itself (it has the updater key).
     pub updates: bool,
+    /// The newer version the last check found, also when the window missed
+    /// the `update` event the startup check sent.
+    pub available_update: Option<String>,
 }
 
 #[tauri::command]
@@ -56,6 +59,12 @@ pub async fn get_state(state: St<'_>) -> Result<AppView, String> {
     let file_manager = tokio::task::spawn_blocking(os_integration::shell::installed)
         .await
         .unwrap_or(false);
+    let available_update = state
+        .update
+        .lock()
+        .await
+        .as_ref()
+        .map(|u| u.version.clone());
     let inner = state.inner.lock().await;
     Ok(AppView {
         version: env!("CARGO_PKG_VERSION"),
@@ -88,6 +97,7 @@ pub async fn get_state(state: St<'_>) -> Result<AppView, String> {
         file_manager,
         tray: state.tray.load(Ordering::Relaxed),
         updates: crate::update::available(),
+        available_update,
     })
 }
 
@@ -485,6 +495,14 @@ pub struct UpdateView {
 /// downloaded.
 pub async fn find_update(state: &AppState) -> Result<UpdateView, String> {
     let _one = state.updating.lock().await;
+    let found = look_for_update(state).await?;
+    let version = found.as_ref().map(|u| u.version.clone());
+    *state.update.lock().await = found;
+    Ok(UpdateView { version })
+}
+
+/// The newest version the site offers now, if it is newer than this one.
+async fn look_for_update(state: &AppState) -> Result<Option<tauri_plugin_updater::Update>, String> {
     let (tor, port) = {
         let inner = state.inner.lock().await;
         (inner.settings.tor, inner.settings.socks_port)
@@ -505,10 +523,7 @@ pub async fn find_update(state: &AppState) -> Result<UpdateView, String> {
         crate::update::Route::Direct
     };
     let source = crate::update::Source::for_build(route)?;
-    let found = crate::update::check(&state.handle, &source).await?;
-    let version = found.as_ref().map(|u| u.version.clone());
-    *state.update.lock().await = found;
-    Ok(UpdateView { version })
+    crate::update::check(&state.handle, &source).await
 }
 
 #[tauri::command]
@@ -516,17 +531,47 @@ pub async fn check_update(state: St<'_>) -> Result<UpdateView, String> {
     find_update(&state).await
 }
 
-/// Downloads the version the last check found, verifies its signature and
-/// starts its installer. Not while a room is open: on Windows the app exits
-/// when the installer starts.
+/// Installs the version the user was shown: asks the site again first (the
+/// file a check found earlier may have been pruned since), then downloads it,
+/// verifies its signature and starts its installer. If the site now offers
+/// another version, that one is shown instead and nothing is installed. Not
+/// while a room is open, and no room opens until it is done: on Windows the
+/// app exits when the installer starts.
 #[tauri::command]
 pub async fn install_update(state: St<'_>) -> Result<(), String> {
     let _one = state.updating.lock().await;
+    let Some(shown) = state
+        .update
+        .lock()
+        .await
+        .as_ref()
+        .map(|u| u.version.clone())
+    else {
+        return Err("Check for updates first.".to_owned());
+    };
+    state.installing.store(true, Ordering::SeqCst);
+    let result = install_checked(&state, &shown).await;
+    state.installing.store(false, Ordering::SeqCst);
+    result
+}
+
+async fn install_checked(state: &AppState, shown: &str) -> Result<(), String> {
     if state.inner.lock().await.session.is_some() {
         return Err("Leave the room first: installing an update restarts the app.".to_owned());
     }
-    let Some(update) = state.update.lock().await.take() else {
-        return Err("Check for updates first.".to_owned());
+    let found = look_for_update(state).await?;
+    let now = found.as_ref().map(|u| u.version.clone());
+    if now.as_deref() != Some(shown) {
+        *state.update.lock().await = found;
+        return Err(match now {
+            Some(v) => format!("darkp2p {v} is available now instead of {shown}. Install {v}?"),
+            None => "That update is no longer offered.".to_owned(),
+        });
+    }
+    let Some(update) = found else {
+        return Err("That update is no longer offered.".to_owned());
     };
-    crate::update::install(&update).await
+    crate::update::install(&update).await?;
+    state.update.lock().await.take();
+    Ok(())
 }
