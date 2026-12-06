@@ -634,7 +634,7 @@ The plan is in [`PLAN.md`](PLAN.md). One entry per phase.
 ## Phase D5: packaging and release pipeline (Track D)
 
 - **Done 2026-12-05**, by the pull requests that added `.github/workflows/desktop-release.yml`, `desktop/packaging/` and `scripts/publish-desktop.sh`. What was built is under "As built" in `PLAN.md`, Phase D5. This entry was added with D6, which found none here.
-- **Still open from D5:** the release and updater keys are not in `desktop/packaging/keys/`, so no release can be cut yet.
+- **Still open from D5:** the updater key is not in `desktop/packaging/keys/`, so no release can be cut yet. The release key was added on 2026-12-06 (minisign Ed25519, key ID 9F7B8A08CD41F75E), and is printed on `/download` and in the README. The maintainer's first key was SLH-DSA (minisign 2.0's default), which minisign 0.11 in Ubuntu and Debian, and so CI, cannot verify; it was replaced with an Ed25519 key (`minisign -G -E`).
 
 ## Phase D6: downloads on darkp2p.com, updates and the onion mirror (Track D)
 

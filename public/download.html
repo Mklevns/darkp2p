@@ -219,7 +219,9 @@
       <pre>minisign -Vm SHA256SUMS.txt -p release.pub</pre>
       <p>minisign must answer "Signature and comment signature verified". A checksum that matches a list whose signature fails proves nothing.</p>
       <div class="note" id="key">
-        <p><strong>Release key.</strong> No desktop release has been signed yet, so there is no release key to print. When the first release is published, this box and the README of the source repository will show the key, and it will be served at <code>/downloads/keys/release.pub</code>. Compare the two before trusting it.</p>
+        <p><strong>Release key</strong> (minisign, key ID 9F7B8A08CD41F75E):</p>
+        <p><code>RWRe90HNCIp7n9JTcNElPV7u+obhSPsdHPu+JAEiCAZTTo/uj3oNvjsv</code></p>
+        <p>The same key is printed in the README of the source repository and served at <code>/downloads/keys/release.pub</code>. Compare them before trusting it. A release signed with any other key is not ours.</p>
       </div>
       <p>The app's own updater uses a second key, compiled into the app, and checks each installer's signature before it runs it.</p>
 
