@@ -156,7 +156,10 @@ function get(path, { circuit, headers = {} } = {}) {
       headers: { Host: onion ? ONION : 'localhost', ...headers },
       servername: 'localhost',
       ca: onion ? undefined : caddyRoot,
-      agent: false,
+      // Node uses `createConnection` only when no agent is given: with
+      // `agent: false` it makes a fresh agent and opens its own socket,
+      // without the PROXY line. A new connection per request either way.
+      agent: onion ? undefined : false,
       createConnection: onion ? () => circuitSocket(circuit) : undefined,
     }, (res) => {
       const chunks = [];
