@@ -533,6 +533,14 @@ Once, on the server (the user is the one `scripts/publish-desktop.sh` logs in as
 sudo install -d -o "$USER" -m 755 /srv/darkp2p-downloads
 ```
 
+**Cutting a release** (`.github/workflows/desktop-release.yml`):
+
+1. Set the new version in `desktop/Cargo.toml` (`[workspace.package]`, the only place it lives), refresh `desktop/Cargo.lock` (`cargo metadata --offline` in `desktop/`) and merge that to `main`.
+2. Tag that commit on `main` and push the tag: `git tag desktop-vX.Y.Z origin/main && git push origin desktop-vX.Y.Z`. The workflow refuses a tag that does not match the version, is not on `main`, or is not newer than every earlier `desktop-v*` tag.
+3. Approve the run in the `desktop-release` environment. It builds and smoke-tests every installer, signs them with the updater key, and creates a **draft** release for the tag. Do not create the release by hand: the workflow will not touch a published one.
+4. `gh release download desktop-vX.Y.Z -D desktop-X.Y.Z`, compare its `SHA256SUMS.txt` with the one in the draft's notes, and sign it on the offline machine: `minisign -Sm desktop-X.Y.Z/SHA256SUMS.txt -s ~/.minisign/darkp2p-release.key`. Attach the `.minisig` to the draft.
+5. Publish to the server (below), then publish the draft.
+
 To publish a release, from a checkout on the maintainer's machine, after signing `SHA256SUMS.txt` offline (`desktop/packaging/keys/README.md`):
 
 ```bash
