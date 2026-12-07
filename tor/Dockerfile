@@ -1,8 +1,8 @@
 FROM alpine:3.24.4
 
-# Exact package version from the v3.23 repository. To update, check
-# https://pkgs.alpinelinux.org/packages?name=tor&branch=v3.23 and bump both.
-RUN apk add --no-cache tor=0.4.9.17-r0 \
+# Exact package version from the v3.24 repository. To update, check
+# https://pkgs.alpinelinux.org/packages?name=tor&branch=v3.24 and bump both.
+RUN apk add --no-cache tor=0.4.9.18-r0 \
  && mkdir -p /var/lib/tor/hidden_service \
  && chown -R tor:tor /var/lib/tor \
  && chmod 700 /var/lib/tor /var/lib/tor/hidden_service
