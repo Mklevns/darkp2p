@@ -21,7 +21,7 @@ targetSdk = "37"
 
 # Planned (docs/android/TECHNICAL_DESIGN.md §2.2); wired in by the phase that first uses them.
 okhttp = "5.5.1"
-webrtc = "150.7871.09"
+webrtc = "150.7871.10"
 zxing = "3.5.4"
 tor-android = "0.4.9.17"
 compose-bom = "2026.12.00"
