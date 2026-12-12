@@ -1,4 +1,4 @@
-FROM alpine:3.24.4
+FROM alpine:3.25.0
 
 # Exact package version from the v3.24 repository. To update, check
 # https://pkgs.alpinelinux.org/packages?name=tor&branch=v3.24 and bump both.
